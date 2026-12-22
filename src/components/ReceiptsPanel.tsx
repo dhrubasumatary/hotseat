@@ -101,8 +101,8 @@ export function ReceiptsPanel({
   const passPct = totalVotes > 0 ? 100 - fundPct : 0;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-      <section className="rail-section" aria-label="Ammo and receipts">
+    <div className="receipts-panel-root">
+      <section className="rail-section receipts-section-flex" aria-label="Ammo and receipts">
         <div className="rail-heading-wrap">
           <h3 className="rail-heading">Ammo &amp; Receipts</h3>
           <p className="rail-subhead">
@@ -133,88 +133,90 @@ export function ReceiptsPanel({
           </button>
         </div>
 
-        {currentTab === "receipts" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {marketReceipts.map((r) => {
-              const domain = getSourceDomain(r.sourceUrl);
-              const sourceLabel = domain ? `${r.kind} · ${domain}` : r.kind;
-              return (
-                <div key={r._id} className="evidence-row">
-                  <div
+        <div className="receipts-scroll-body">
+          {currentTab === "receipts" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {marketReceipts.map((r) => {
+                const domain = getSourceDomain(r.sourceUrl);
+                const sourceLabel = domain ? `${r.kind} · ${domain}` : r.kind;
+                return (
+                  <div key={r._id} className="evidence-row">
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span className="evidence-source">{sourceLabel}</span>
+                      {r.sourceUrl && (
+                        <a
+                          href={r.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open source for ${r.title}`}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            fontSize: 11,
+                            color: "var(--muted)",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <span>Source</span>
+                          <ExternalLink size={11} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    <p className="evidence-quote">{r.snippet || r.title}</p>
+                  </div>
+                );
+              })}
+
+              {marketReceipts.length === 0 && (
+                <div className="evidence-row">
+                  <p className="evidence-quote" style={{ color: "var(--muted)" }}>
+                    {status === "scouting"
+                      ? "Searching Reddit & competitor reviews…"
+                      : "No public reviews surfaced for this domain yet."}
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {contradictions.map((item) => (
+                <div key={item.id} className="evidence-row">
+                  <span
+                    className="evidence-source"
                     style={{
-                      display: "flex",
+                      display: "inline-flex",
                       alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
+                      gap: 5,
+                      color: "var(--amber)",
                     }}
                   >
-                    <span className="evidence-source">{sourceLabel}</span>
-                    {r.sourceUrl && (
-                      <a
-                        href={r.sourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`Open source for ${r.title}`}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          fontSize: 11,
-                          color: "var(--muted)",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <span>Source</span>
-                        <ExternalLink size={11} aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
-                  <p className="evidence-quote">{r.snippet || r.title}</p>
+                    <AlertTriangle size={11} aria-hidden="true" />
+                    <span>{item.title}</span>
+                  </span>
+                  <p className="evidence-quote">{item.detail}</p>
                 </div>
-              );
-            })}
-
-            {marketReceipts.length === 0 && (
-              <div className="evidence-row">
-                <p className="evidence-quote" style={{ color: "var(--muted)" }}>
-                  {status === "scouting"
-                    ? "Searching Reddit & competitor reviews…"
-                    : "No public reviews surfaced for this domain yet."}
-                </p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {contradictions.map((item) => (
-              <div key={item.id} className="evidence-row">
-                <span
-                  className="evidence-source"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    color: "var(--amber)",
-                  }}
-                >
-                  <AlertTriangle size={11} aria-hidden="true" />
-                  <span>{item.title}</span>
-                </span>
-                <p className="evidence-quote">{item.detail}</p>
-              </div>
-            ))}
-            {contradictions.length === 0 && (
-              <div className="evidence-row">
-                <p className="evidence-quote" style={{ color: "var(--muted)" }}>
-                  No contradictions caught yet. If the founder reverses an earlier claim, it appears here.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+              ))}
+              {contradictions.length === 0 && (
+                <div className="evidence-row">
+                  <p className="evidence-quote" style={{ color: "var(--muted)" }}>
+                    No contradictions caught yet. If the player reverses an earlier claim, it appears here.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </section>
 
-      <section className="crowd-bar" aria-label="Audience vote">
+      <section className="crowd-bar crowd-bar-pinned" aria-label="Audience vote">
         <div className="crowd-header">
           <div>
             <span style={{ color: "var(--ink)", fontWeight: 600 }}>Audience Vote</span>

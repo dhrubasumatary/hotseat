@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/react";
 import { useAction } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
+import { getSharedAudioContext } from "../utils/soundFx";
 
 const TARGET_SAMPLE_RATE = 16000;
 const SILENCE_TIMEOUT_MS = 20_000;
@@ -56,16 +57,23 @@ export interface UseVoiceDefenseOptions {
   onAutoSubmit?: (transcript: string) => void;
 }
 
+export interface StartVoiceOptions {
+  fromAutoMic?: boolean;
+  inputBlankMs?: number;
+}
+
 export interface UseVoiceDefenseReturn {
   hasSpeechActivity: boolean;
   prewarmToken: () => Promise<void>;
   isConnecting: boolean;
   isRecording: boolean;
+  autoMicBlocked: boolean;
+  clearAutoMicBlocked: () => void;
   liveTranscript: string;
   analyserNode: AnalyserNode | null;
   silenceSecondsLeft: number;
   error: string | null;
-  start: () => Promise<void>;
+  start: (opts?: StartVoiceOptions) => Promise<boolean>;
   stop: () => Promise<string>;
   resetTranscript: () => void;
 }
@@ -79,6 +87,7 @@ export function useVoiceDefense(
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [autoMicBlocked, setAutoMicBlocked] = useState(false);
   const [hasSpeechActivity, setHasSpeechActivity] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [silenceSecondsLeft, setSilenceSecondsLeft] = useState(20);
@@ -88,6 +97,8 @@ export function useVoiceDefense(
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const ownsAudioCtxRef = useRef<boolean>(false);
+  const inputBlankUntilRef = useRef<number>(0);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const silentGainRef = useRef<GainNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -195,10 +206,11 @@ export function useVoiceDefense(
       }
       streamRef.current = null;
     }
-    if (audioCtxRef.current) {
+    if (audioCtxRef.current && ownsAudioCtxRef.current) {
       void audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
     }
+    audioCtxRef.current = null;
+    ownsAudioCtxRef.current = false;
     isRecordingRef.current = false;
     isConnectingRef.current = false;
     hasSpeechActivityRef.current = false;
@@ -279,62 +291,78 @@ export function useVoiceDefense(
     return latestTranscriptRef.current;
   }, [closeSocketHandle, prewarmToken, teardownMediaAndTimers]);
 
-  const start = useCallback(async () => {
-    if (isConnectingRef.current || isRecordingRef.current) return;
+  const start = useCallback(
+    async (opts?: StartVoiceOptions): Promise<boolean> => {
+      if (isConnectingRef.current || isRecordingRef.current) return false;
 
-    const gen = ++sessionGenRef.current;
-    setError(null);
-    isConnectingRef.current = true;
-    setIsConnecting(true);
-    stoppingRef.current = false;
-    hasSpeechActivityRef.current = false;
-    setHasSpeechActivity(false);
-    turnsRef.current.clear();
-    latestTranscriptRef.current = "";
-    setLiveTranscript("");
-    setSilenceSecondsLeft(20);
-    lastActivityRef.current = Date.now();
+      const fromAutoMic = Boolean(opts?.fromAutoMic);
+      const inputBlankMs = opts?.inputBlankMs ?? 0;
 
-    // Instantiate & resume AudioContext synchronously inside user gesture (iOS Safari)
-    let audioCtx: AudioContext | null = null;
-    try {
-      const AudioCtxCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      audioCtx = new AudioCtxCtor();
-      audioCtxRef.current = audioCtx;
-      void audioCtx.resume().catch(() => {});
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Audio playback is unavailable.";
-      setError(msg);
-      Sentry.captureException(err);
-      teardownMediaAndTimers();
-      return;
-    }
+      const gen = ++sessionGenRef.current;
+      setError(null);
+      if (!fromAutoMic) {
+        setAutoMicBlocked(false);
+      }
+      isConnectingRef.current = true;
+      setIsConnecting(true);
+      stoppingRef.current = false;
+      hasSpeechActivityRef.current = false;
+      setHasSpeechActivity(false);
+      turnsRef.current.clear();
+      latestTranscriptRef.current = "";
+      setLiveTranscript("");
+      setSilenceSecondsLeft(20);
+      lastActivityRef.current = Date.now();
+      inputBlankUntilRef.current = inputBlankMs > 0 ? Date.now() + inputBlankMs : 0;
 
-    let localStream: MediaStream | null = null;
-    let localWs: WebSocket | null = null;
+      // Reuse the gesture-warmed shared AudioContext so auto-mic works cleanly on Safari
+      let audioCtx: AudioContext | null = getSharedAudioContext();
+      let ownsCtx = false;
+      try {
+        if (!audioCtx || audioCtx.state === "closed") {
+          const AudioCtxCtor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          audioCtx = new AudioCtxCtor();
+          ownsCtx = true;
+        }
+        audioCtxRef.current = audioCtx;
+        ownsAudioCtxRef.current = ownsCtx;
+        if (audioCtx.state === "suspended") {
+          void audioCtx.resume().catch(() => {});
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Audio playback is unavailable.";
+        setError(msg);
+        Sentry.captureException(err);
+        teardownMediaAndTimers();
+        return false;
+      }
 
-    const abortIfStale = () => {
-      if (gen === sessionGenRef.current) return false;
-      if (localStream) {
-        for (const t of localStream.getTracks()) t.stop();
-        localStream = null;
-      }
-      if (localWs) {
-        closeSocketHandle(localWs);
-        localWs = null;
-      }
-      if (audioCtx && audioCtx.state !== "closed") {
-        void audioCtx.close().catch(() => {});
-      }
-      if (audioCtxRef.current === audioCtx) {
-        audioCtxRef.current = null;
-      }
-      return true;
-    };
+      let localStream: MediaStream | null = null;
+      let localWs: WebSocket | null = null;
+
+      const abortIfStale = () => {
+        if (gen === sessionGenRef.current) return false;
+        if (localStream) {
+          for (const t of localStream.getTracks()) t.stop();
+          localStream = null;
+        }
+        if (localWs) {
+          closeSocketHandle(localWs);
+          localWs = null;
+        }
+        if (ownsCtx && audioCtx && audioCtx.state !== "closed") {
+          void audioCtx.close().catch(() => {});
+        }
+        if (audioCtxRef.current === audioCtx) {
+          audioCtxRef.current = null;
+          ownsAudioCtxRef.current = false;
+        }
+        return true;
+      };
 
     try {
       const [tokenPayload, mediaStream] = await Promise.all([
@@ -355,12 +383,12 @@ export function useVoiceDefense(
       }
 
       localStream = mediaStream;
-      if (abortIfStale()) return;
+      if (abortIfStale()) return false;
 
       streamRef.current = mediaStream;
       if (audioCtx.state === "suspended") {
         await audioCtx.resume().catch(() => {});
-        if (abortIfStale()) return;
+        if (abortIfStale()) return false;
       }
 
       const source = audioCtx.createMediaStreamSource(mediaStream);
@@ -416,7 +444,7 @@ export function useVoiceDefense(
         };
       });
 
-      if (abortIfStale()) return;
+      if (abortIfStale()) return false;
 
       // Reassign error & close handlers for mid-session disconnects
       ws.onerror = () => {
@@ -484,7 +512,11 @@ export function useVoiceDefense(
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / input.length);
-        if (isRecordingRef.current && rms > SILENCE_RMS_THRESHOLD) {
+        if (
+          isRecordingRef.current &&
+          Date.now() >= inputBlankUntilRef.current &&
+          rms > SILENCE_RMS_THRESHOLD
+        ) {
           markSpeechActivity();
         }
         if (ws.readyState === WebSocket.OPEN) {
@@ -493,11 +525,14 @@ export function useVoiceDefense(
         }
       };
 
+      // Reset blank window right as live capture begins so chirp tail never triggers 2s fuse
+      inputBlankUntilRef.current = inputBlankMs > 0 ? Date.now() + inputBlankMs : 0;
       lastActivityRef.current = Date.now();
       isConnectingRef.current = false;
       isRecordingRef.current = true;
       setIsConnecting(false);
       setIsRecording(true);
+      setAutoMicBlocked(false);
 
       source.connect(processor);
       processor.connect(silentGain);
@@ -558,12 +593,21 @@ export function useVoiceDefense(
           }
         });
       }, MAX_DURATION_MS);
+      return true;
     } catch (err) {
-      if (abortIfStale()) return;
-      const msg =
-        err instanceof Error ? err.message : "Could not start voice recording.";
-      setError(msg);
-      Sentry.captureException(err);
+      if (abortIfStale()) return false;
+      const errName = (err as { name?: string })?.name;
+      const isPermissionBlock =
+        errName === "NotAllowedError" || errName === "PermissionDeniedError";
+      if (fromAutoMic && isPermissionBlock) {
+        // Don't kick users to typedMode on automatic mic attempt — let them tap once to arm
+        setAutoMicBlocked(true);
+      } else {
+        const msg =
+          err instanceof Error ? err.message : "Could not start voice recording.";
+        setError(msg);
+        Sentry.captureException(err);
+      }
       if (localStream) {
         for (const t of localStream.getTracks()) t.stop();
       }
@@ -574,6 +618,7 @@ export function useVoiceDefense(
         wsRef.current = null;
       }
       teardownMediaAndTimers();
+      return false;
     }
   }, [
     closeSocketHandle,
@@ -583,6 +628,10 @@ export function useVoiceDefense(
     teardownMediaAndTimers,
     updateTranscriptFromTurns,
   ]);
+
+  const clearAutoMicBlocked = useCallback(() => {
+    setAutoMicBlocked(false);
+  }, []);
 
   const resetTranscript = useCallback(() => {
     turnsRef.current.clear();
@@ -611,6 +660,8 @@ export function useVoiceDefense(
     prewarmToken,
     isConnecting,
     isRecording,
+    autoMicBlocked,
+    clearAutoMicBlocked,
     liveTranscript,
     analyserNode,
     silenceSecondsLeft,

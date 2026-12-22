@@ -7,7 +7,6 @@ import {
   ArrowRight,
   Award,
   Check,
-  CheckCircle2,
   Download,
   Loader2,
   MoreHorizontal,
@@ -22,9 +21,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
 import { getOrCreateClientKey } from "../utils/clientKey";
+import { getPersona } from "../utils/personas";
 import { ConfettiBurst } from "./ConfettiBurst";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { LiveBrowserPane } from "./LiveBrowserPane";
+import { PersonaAvatar } from "./PersonaAvatar";
 import { ReceiptsPanel } from "./ReceiptsPanel";
 import { ScoreCardModal, exportVerdictPng } from "./ScoreCardModal";
 import { VoiceDesk, type VoiceDeskHandle } from "./VoiceDesk";
@@ -59,32 +60,11 @@ interface VerdictBeatState {
   priorTranscript?: string;
 }
 
-const STANDBY_QUIPS: Record<"vc" | "hn" | "buyer", string[]> = {
-  vc: [
-    "Checking if your landing page is just a Linear clone…",
-    "Hunting for your real moat behind the adjectives…",
-    "Pulling Reddit threads your marketing team buried…",
-    "Calculating how fast an incumbent clones this…",
-  ],
-  hn: [
-    "Checking if this is just an OpenAI wrapper in a trench coat…",
-    "Searching GitHub for the free self-hosted version…",
-    "Preparing questions about latency, lock-in & pricing…",
-    "Reading your H1 with maximum skepticism…",
-  ],
-  buyer: [
-    "Sending your site to security review (they already hate it)…",
-    "Comparing your pricing page against a free spreadsheet…",
-    "Checking if your company will exist in 3 years…",
-    "Sharpening the procurement red pen…",
-  ],
-};
-
 function getDealStakesLabel(score: number): string {
   if (score >= 85) return "$10M LEAD";
   if (score >= 70) return "$5M SEED";
   if (score >= 45) return "$2M SEED";
-  return "$0 · PULLED";
+  return "$0 PULLED";
 }
 
 function toEmbedViewerUrl(rawUrl?: string): string | undefined {
@@ -559,17 +539,63 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             </a>
             <span className="topbar-host">HOTSEAT</span>
           </div>
+          <div className="topbar-center">
+            <div className="step-tracker" aria-label="Loading arena">
+              {["00", "R1", "R2", "R3"].map((lbl, idx) => (
+                <span key={lbl} className={`step-chip${idx === 0 ? " active" : ""}`}>
+                  {lbl}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="topbar-right" />
         </header>
-        <main className="scouting-stage">
-          <Loader2
-            size={24}
-            color="#FF3B30"
-            style={{ animation: "spin 1s linear infinite" }}
-            aria-hidden="true"
-          />
-          <p className="mono" style={{ fontSize: 13, color: "var(--muted)" }}>
-            Opening arena {slug}…
-          </p>
+        <main className="ammo-stage" aria-busy="true">
+          <div className="ammo-header">
+            <span className="ammo-live-pill">
+              <span className="verdict-dot live" aria-hidden="true" />
+              CONNECTING
+            </span>
+            <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+              0s
+            </span>
+          </div>
+          <div className="ammo-title-row">
+            <PersonaAvatar persona="vc" size={44} reaction="idle" />
+            <h1 className="scouting-title">Opening arena {slug}…</h1>
+          </div>
+          <p className="ammo-quip">Syncing live broadcast stage…</p>
+          <div className="ammo-grid">
+            <div className="ammo-left">
+              <div className="ammo-media-slot shimmer">
+                <div className="ammo-skeleton-layer">
+                  <Loader2 size={20} color="#FF3B30" className="spin" aria-hidden="true" />
+                  <span>Connecting to live stream…</span>
+                </div>
+              </div>
+            </div>
+            <div className="ammo-right">
+              <div className="scouting-steps">
+                <div className="scouting-step active">
+                  <span className="step-num">01 / 03</span>
+                  <span>Reading live site</span>
+                </div>
+                <div className="scouting-step">
+                  <span className="step-num">02 / 03</span>
+                  <span>Pulling Reddit &amp; rivals</span>
+                </div>
+                <div className="scouting-step">
+                  <span className="step-num">03 / 03</span>
+                  <span>Loading Round 1 zinger</span>
+                </div>
+              </div>
+              <div className="ammo-receipts-stream" />
+            </div>
+          </div>
+          <div className="ammo-ticker">
+            <span className="ammo-ticker-tag">[convex]</span>
+            <span className="ammo-ticker-msg">Initializing scouting pipeline…</span>
+          </div>
         </main>
       </div>
     );
@@ -637,6 +663,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const resolvedVerdict = arena.verdict || "cooked";
   const verdictLabel = resolvedVerdict.replace(/_/g, " ").toUpperCase();
 
+  const personaCfg = getPersona(arena.persona);
   const renderVerdictBeat = (beat: VerdictBeatState) => {
     const isPos = beat.scoreDelta >= 0;
     const formattedDelta = isPos ? `+${beat.scoreDelta}` : `${beat.scoreDelta}`;
@@ -649,22 +676,29 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       : isPos
       ? "funded"
       : "cooked";
+    const beatReaction =
+      beat.contradictionFlag || beat.scoreDelta < 0
+        ? "angry"
+        : beat.scoreDelta >= 10
+        ? "impressed"
+        : "idle";
     return (
+      <div className="verdict-beat-overlay" role="dialog" aria-modal="false">
       <section
         className="verdict-beat"
         aria-live="assertive"
         aria-label={`Round ${beat.roundNumber} verdict`}
       >
-        <div
-          className="mono"
-          style={{
-            fontSize: 11,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-            color: "var(--muted)",
-          }}
-        >
-          Round {beat.roundNumber} Reaction
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+          <PersonaAvatar persona={personaCfg.id} size={42} reaction={beatReaction} />
+          <div style={{ textAlign: "left" }}>
+            <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: personaCfg.accent }}>
+              {personaCfg.name.toUpperCase()}
+            </div>
+            <div className="mono" style={{ fontSize: 10, color: "var(--muted)", letterSpacing: "0.06em" }}>
+              ROUND {beat.roundNumber} REACTION
+            </div>
+          </div>
         </div>
 
         <div className={`rubber-stamp-slam ${stampTone}`}>{stampText}</div>
@@ -748,13 +782,14 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           <ArrowRight size={14} aria-hidden="true" />
         </button>
       </section>
+      </div>
     );
   };
 
   const stakesLabel = getDealStakesLabel(arena.score);
   const stakesTone =
     arena.score >= 70 ? "funded" : arena.score >= 45 ? "on_the_fence" : "cooked";
-  const scoutingQuips = STANDBY_QUIPS[arena.persona ?? "vc"];
+  const scoutingQuips = personaCfg.standbyQuips;
   const activeQuip = scoutingQuips[Math.floor(elapsedSec / 3) % scoutingQuips.length];
   const latestEvent = events[events.length - 1];
   const scoutingEmbedUrl = toEmbedViewerUrl(arena.liveViewUrl);
@@ -792,38 +827,39 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
         <div className="topbar-center">
           <div
-            className="progress-segments"
+            className="step-tracker"
             aria-label={
               arena.status === "finished"
                 ? "All 3 rounds complete"
                 : arena.status === "scouting"
-                ? "Preparing Round 1 of 3"
+                ? "Scouting site"
                 : `Round ${Math.min(3, Math.max(1, arena.currentRound))} of 3`
             }
           >
-            {[1, 2, 3].map((rNum) => {
-              const r = rounds.find((x) => x.roundNumber === rNum);
-              const isDone =
-                Boolean(r?.judgeNote) || (arena.status === "finished" && Boolean(r));
-              const isActive =
-                arena.status === "live" && arena.currentRound === rNum && !isDone;
-              return (
+            {(() => {
+              const scoutDone = arena.status !== "scouting";
+              const steps = [
+                { key: "00", label: "00", done: scoutDone, active: arena.status === "scouting" },
+                ...[1, 2, 3].map((rNum) => {
+                  const r = rounds.find((x) => x.roundNumber === rNum);
+                  const done =
+                    Boolean(r?.judgeNote) || (arena.status === "finished" && Boolean(r));
+                  const active =
+                    arena.status === "live" && arena.currentRound === rNum && !done;
+                  return { key: `R${rNum}`, label: `R${rNum}`, done, active };
+                }),
+              ];
+              return steps.map((s) => (
                 <span
-                  key={rNum}
-                  className={`progress-seg ${
-                    isDone ? "done" : isActive ? "active" : ""
-                  }`}
-                />
-              );
-            })}
+                  key={s.key}
+                  className={`step-chip${s.done ? " done" : s.active ? " active" : ""}`}
+                  style={s.active ? { borderColor: personaCfg.accent, color: "#fff", background: personaCfg.accent } : undefined}
+                >
+                  {s.done ? <Check size={11} aria-hidden="true" /> : s.label}
+                </span>
+              ));
+            })()}
           </div>
-          <span className="round-inline-label">
-            {arena.status === "finished"
-              ? "Done"
-              : arena.status === "scouting"
-              ? "Round 1/3"
-              : `Round ${Math.min(3, Math.max(1, arena.currentRound))}/3`}
-          </span>
         </div>
 
         <div className="topbar-right">
@@ -940,7 +976,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
       {claimMessage && (
         <div
-          className={`claim-banner ${claimMessage.tone}`}
+          className={`claim-banner floating-banner ${claimMessage.tone}`}
           role={claimMessage.tone === "error" ? "alert" : "status"}
           aria-live="polite"
         >
@@ -956,11 +992,8 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
         </div>
       )}
 
-      {arena.status === "live" && challengedRun && (
-        <div
-          className="claim-banner"
-          style={{ borderRadius: 0, padding: "7px 16px", fontSize: 12 }}
-        >
+      {!claimMessage && arena.status === "live" && challengedRun && (
+        <div className="claim-banner floating-banner challenge-floating">
           <span>
             Challenging{" "}
             <strong style={{ color: "var(--ink)" }}>
@@ -969,8 +1002,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             &apos;s{" "}
             <strong className="mono" style={{ color: "var(--ink)" }}>
               {challengedRun.score}/100
-            </strong>{" "}
-            — beat it to take the record.
+            </strong>
           </span>
         </div>
       )}
@@ -987,74 +1019,79 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             </span>
           </div>
 
-          <h1 className="scouting-title">
-            Digging up dirt on {arena.hostname}
-          </h1>
+          <div className="ammo-title-row">
+            <PersonaAvatar persona={personaCfg.id} size={44} reaction="speaking" />
+            <h1 className="scouting-title">
+              Digging up dirt on {arena.hostname}
+            </h1>
+          </div>
           <p className="ammo-quip">{activeQuip}</p>
 
           <div className="ammo-grid">
             <div className="ammo-left">
-              {arena.sitePreview && (
-                <div className="ammo-site-card">
-                  {arena.sitePreview.ogImage && (
-                    <img
-                      src={arena.sitePreview.ogImage}
-                      alt={`${arena.hostname} preview`}
-                      className="ammo-site-og"
-                    />
-                  )}
-                  <div className="ammo-site-meta">
-                    {arena.sitePreview.faviconUrl && (
-                      <img
-                        src={arena.sitePreview.faviconUrl}
-                        alt=""
-                        width={18}
-                        height={18}
-                        className="ammo-favicon"
-                      />
-                    )}
-                    <div style={{ minWidth: 0 }}>
-                      <div className="ammo-site-title">{arena.sitePreview.title}</div>
-                      {arena.sitePreview.description && (
-                        <div className="ammo-site-desc">
-                          {arena.sitePreview.description}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {scoutingEmbedUrl && (
-                <div className="ammo-live-frame">
-                  <span className="ammo-badge-live">
-                    <span className="verdict-dot live" aria-hidden="true" />
-                    LIVE SCRAPE
-                  </span>
-                  <iframe
-                    src={scoutingEmbedUrl}
-                    title={`Live browser loading ${arena.hostname}`}
-                    sandbox="allow-same-origin allow-scripts"
-                  />
-                </div>
-              )}
-
-              {!arena.sitePreview && !scoutingEmbedUrl && (
-                <div className="ammo-skeleton">
+              <div className="ammo-media-slot">
+                {/* Layer 0: Skeleton */}
+                <div className="ammo-skeleton-layer">
                   <Loader2 size={20} color="#FF3B30" className="spin" aria-hidden="true" />
                   <span>Opening live browser &amp; reading landing page…</span>
                 </div>
-              )}
+
+                {/* Layer 1: OG Site Preview */}
+                {arena.sitePreview && (
+                  <div
+                    className="ammo-site-layer"
+                    style={{ opacity: scoutingEmbedUrl ? 0.2 : 1 }}
+                  >
+                    {arena.sitePreview.ogImage && (
+                      <img
+                        src={arena.sitePreview.ogImage}
+                        alt={`${arena.hostname} preview`}
+                        className="ammo-site-og-fill"
+                      />
+                    )}
+                    <div className="ammo-site-overlay">
+                      {arena.sitePreview.faviconUrl && (
+                        <img
+                          src={arena.sitePreview.faviconUrl}
+                          alt=""
+                          width={18}
+                          height={18}
+                          className="ammo-favicon"
+                        />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div className="ammo-site-title">{arena.sitePreview.title}</div>
+                        {arena.sitePreview.description && (
+                          <div className="ammo-site-desc">{arena.sitePreview.description}</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Layer 2: Live Anchor Scrape iframe stacked on top of SAME 16:9 slot */}
+                {scoutingEmbedUrl && (
+                  <div className="ammo-live-layer">
+                    <span className="ammo-badge-live">
+                      <span className="verdict-dot live" aria-hidden="true" />
+                      LIVE SCRAPE
+                    </span>
+                    <iframe
+                      src={scoutingEmbedUrl}
+                      title={`Live browser loading ${arena.hostname}`}
+                      sandbox="allow-same-origin allow-scripts"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="ammo-right">
               <div className="scouting-steps">
                 <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
-                  {hasSiteStepDone ? (
-                    <CheckCircle2 size={15} color="#10B981" aria-hidden="true" />
-                  ) : (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  )}
+                  <span className="step-num">
+                    {hasSiteStepDone ? <Check size={12} color="#10B981" /> : "01 / 03"}
+                  </span>
                   <span>Reading live site</span>
                 </div>
                 <div
@@ -1062,46 +1099,38 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
                   }`}
                 >
-                  {hasMarketStepDone ? (
-                    <CheckCircle2 size={15} color="#10B981" aria-hidden="true" />
-                  ) : hasSiteStepDone ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <span className="step-dot" aria-hidden="true" />
-                  )}
+                  <span className="step-num">
+                    {hasMarketStepDone ? <Check size={12} color="#10B981" /> : "02 / 03"}
+                  </span>
                   <span>Pulling Reddit &amp; rivals</span>
                 </div>
                 <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
-                  {hasMarketStepDone ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <span className="step-dot" aria-hidden="true" />
-                  )}
+                  <span className="step-num">03 / 03</span>
                   <span>Loading Round 1 zinger</span>
                 </div>
               </div>
 
-              {receipts.length > 0 && (
-                <div className="ammo-receipts-stream">
-                  {receipts.slice(0, 4).map((r) => (
-                    <div key={r._id} className="ammo-receipt-slap">
-                      <span className="ammo-intel-label">
-                        INTEL LOCKED · [{r.kind.toUpperCase()}]
-                      </span>
-                      <span className="ammo-intel-title">{r.title}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <div className="ammo-receipts-stream">
+                {receipts.slice(0, 3).map((r) => (
+                  <div key={r._id} className="ammo-receipt-slap">
+                    <span className="ammo-intel-label">
+                      INTEL LOCKED · [{r.kind.toUpperCase()}]
+                    </span>
+                    <span className="ammo-intel-title">{r.title}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
-          {latestEvent && (
-            <div className="ammo-ticker">
-              <span className="ammo-ticker-tag">[{latestEvent.partner}]</span>
-              <span className="ammo-ticker-msg">{latestEvent.message}</span>
-            </div>
-          )}
+          <div className="ammo-ticker">
+            <span className="ammo-ticker-tag">
+              [{latestEvent?.partner ?? "convex"}]
+            </span>
+            <span className="ammo-ticker-msg">
+              {latestEvent?.message ?? "Initializing scouting pipeline…"}
+            </span>
+          </div>
         </main>
       )}
 
@@ -1180,37 +1209,33 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             </button>
           </div>
 
-          <main className="stage-layout">
+          <main className={`stage-layout${arena.status === "finished" ? " is-finished" : ""}`}>
             <div
               className={`stage-primary ${mobileTab !== "stage" ? "mobile-hide" : ""}`}
+              style={{ position: "relative" }}
             >
               {verdictBeat && renderVerdictBeat(verdictBeat)}
 
               {arena.status === "live" ? (
-                <div
-                  style={{ display: verdictBeat ? "none" : "contents" }}
-                  aria-hidden={Boolean(verdictBeat)}
-                >
-                  <VoiceDesk
-                    key={arena.slug}
-                    ref={voiceDeskRef}
-                    slug={arena.slug}
-                    hostname={arena.hostname}
-                    hostClientKey={myClientKey ?? undefined}
-                    status={arena.status}
-                    currentRound={arena.currentRound}
-                    rounds={rounds}
-                    isSpectator={isSpectator}
-                    isBeatActive={Boolean(verdictBeat)}
-                    muted={muted}
-                    onToggleMute={() => setMuted((m) => !m)}
-                    persona={arena.persona}
-                    onPitchYourself={() =>
-                      void handleStartNewRun({ challengeSlug: arena.slug })
-                    }
-                    pitchRetrying={retrying}
-                  />
-                </div>
+                <VoiceDesk
+                  key={arena.slug}
+                  ref={voiceDeskRef}
+                  slug={arena.slug}
+                  hostname={arena.hostname}
+                  hostClientKey={myClientKey}
+                  status={arena.status}
+                  currentRound={arena.currentRound}
+                  rounds={rounds}
+                  isSpectator={isSpectator}
+                  isBeatActive={Boolean(verdictBeat)}
+                  muted={muted}
+                  onToggleMute={() => setMuted((m) => !m)}
+                  persona={arena.persona}
+                  onPitchYourself={() =>
+                    void handleStartNewRun({ challengeSlug: arena.slug })
+                  }
+                  pitchRetrying={retrying}
+                />
               ) : (
                 !verdictBeat && (
                 <>
@@ -1470,7 +1495,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             </div>
 
             <aside className="stage-rail">
-              <div className={mobileTab !== "site" ? "mobile-hide" : ""}>
+              <div className={`rail-top-slot${mobileTab !== "site" ? " mobile-hide" : ""}`}>
                 <LiveBrowserPane
                   url={arena.url}
                   hostname={arena.hostname}
@@ -1481,7 +1506,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                 />
               </div>
 
-              <div className={mobileTab !== "evidence" ? "mobile-hide" : ""}>
+              <div className={`rail-bottom-slot${mobileTab !== "evidence" ? " mobile-hide" : ""}`}>
                 <ReceiptsPanel
                   status={arena.status}
                   receipts={receipts}

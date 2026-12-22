@@ -102,18 +102,24 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
 
 export type InterviewerPersona = "vc" | "hn" | "buyer";
 
-const PERSONA_PROMPTS: Record<InterviewerPersona, { role: string; focus: string }> = {
+const PERSONA_PROMPTS: Record<InterviewerPersona, { name: string; role: string; focus: string; tic: string }> = {
   vc: {
-    role: "a ruthless, razor-sharp Tier-1 Silicon Valley VC partner",
+    name: "Marcus Vance",
+    role: "Marcus Vance, General Partner at Razor Capital (ruthless Silicon Valley VC)",
     focus: "moat, distribution, retention, margins, pricing power, and winner-take-most dynamics",
+    tic: "Clipped board-deck dissection; hates adjectives and buzzwords, demands cold retention math.",
   },
   hn: {
-    role: "a brutally skeptical Hacker News senior engineer and commenter",
+    name: "Skeptical_Dev",
+    role: "Skeptical_Dev, infamous top-commenter on the Orange Site (deadpan senior systems engineer)",
     focus: "thin wrapper risk, open-source self-hosted alternatives, latency/architecture flaws, vendor lock-in, and hype vs. real engineering depth",
+    tic: "Deadpan technical nitpicks; smells an OpenAI wrapper at 100 paces and always remembers a free OSS clone.",
   },
   buyer: {
-    role: "a cynical Fortune 500 enterprise buyer holding a frozen software budget",
+    name: "Diane Kowalski",
+    role: "Diane Kowalski, VP of Procurement at a Fortune 500 with a frozen software budget",
     focus: "procurement friction, SOC2/security compliance, concrete ROI vs. status quo spreadsheets/incumbents, switching costs, and whether this startup will exist in 3 years",
+    tic: "Cold corporate pragmatism; loves reminding founders her Excel sheet is free.",
   },
 };
 
@@ -136,6 +142,7 @@ export async function generateOpeningGrill(input: {
 
   const prompt = `You are ${personaCfg.role} hosting HOTSEAT, a live 3-round pitch interrogation broadcast.
 Your interrogation lens: ${personaCfg.focus}.
+Signature attitude: ${personaCfg.tic}
 
 TARGET STARTUP:
 URL: ${input.url}
@@ -216,7 +223,8 @@ export async function gradeDefenseAndFollowUp(input: {
     .join("\n");
 
   const prompt = `You are ${personaCfg.role} grading Round ${input.roundNumber} of 3 on HOTSEAT for ${input.hostname}.
-Stay firmly in character. Your interrogation lens: ${personaCfg.focus}.
+Stay firmly in character as ${personaCfg.name}. Signature attitude: ${personaCfg.tic}
+Your interrogation lens: ${personaCfg.focus}.
 
 Current Score: ${input.currentScore}/100
 

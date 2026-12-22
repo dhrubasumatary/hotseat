@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getPersona, type PersonaId } from "../utils/personas";
 
 export type ShareCardFormat = "story" | "x";
 
@@ -24,7 +25,7 @@ export interface VerdictExportParams {
   hostname: string;
   score: number;
   verdict: "funded" | "on_the_fence" | "cooked";
-  persona?: "vc" | "hn" | "buyer";
+  persona?: PersonaId;
   fundVotes: number;
   passVotes: number;
   scoreTrajectory: number[];
@@ -43,22 +44,26 @@ interface ScoreCardModalProps extends VerdictExportParams {
   onClose: () => void;
 }
 
-const PERSONA_DISPLAY: Record<"vc" | "hn" | "buyer", string> = {
-  vc: "AI VC",
-  hn: "HN Critic",
-  buyer: "Enterprise Buyer",
+const ARCHIVAL = {
+  paper: "#F5F1E8",
+  ledger: "#EAE4D6",
+  ink: "#12100E",
+  muted: "#575046",
+  green: "#0F7A4A",
+  amber: "#B86B00",
+  vermilion: "#C8231C",
 };
 
 function getArtifactHeader(verdict: "funded" | "on_the_fence" | "cooked"): string {
-  if (verdict === "funded") return "Term Sheet";
-  if (verdict === "on_the_fence") return "Diligence Memo";
-  return "Hard Pass Memo";
+  if (verdict === "funded") return "TERM SHEET";
+  if (verdict === "on_the_fence") return "DILIGENCE MEMO";
+  return "HARD PASS MEMO";
 }
 
 function getVerdictLabel(verdict: "funded" | "on_the_fence" | "cooked"): string {
-  if (verdict === "funded") return "Funded";
-  if (verdict === "on_the_fence") return "On the Fence";
-  return "Cooked";
+  if (verdict === "funded") return "FUNDED";
+  if (verdict === "on_the_fence") return "ON THE FENCE";
+  return "COOKED";
 }
 
 function getStampText(score: number, verdict: "funded" | "on_the_fence" | "cooked"): string {
@@ -69,29 +74,10 @@ function getStampText(score: number, verdict: "funded" | "on_the_fence" | "cooke
   return "HARD PASS · COOKED";
 }
 
-function getVerdictAccent(verdict: "funded" | "on_the_fence" | "cooked") {
-  if (verdict === "funded") {
-    return {
-      hex: "#10B981",
-      glow: "rgba(16, 185, 129, 0.25)",
-      soft: "rgba(16, 185, 129, 0.16)",
-      wash: "rgba(16, 185, 129, 0.09)",
-    };
-  }
-  if (verdict === "on_the_fence") {
-    return {
-      hex: "#F59E0B",
-      glow: "rgba(245, 158, 11, 0.24)",
-      soft: "rgba(245, 158, 11, 0.16)",
-      wash: "rgba(245, 158, 11, 0.09)",
-    };
-  }
-  return {
-    hex: "#FF3B30",
-    glow: "rgba(255, 59, 48, 0.28)",
-    soft: "rgba(255, 59, 48, 0.16)",
-    wash: "rgba(255, 59, 48, 0.09)",
-  };
+function getStampColor(verdict: "funded" | "on_the_fence" | "cooked"): string {
+  if (verdict === "funded") return ARCHIVAL.green;
+  if (verdict === "on_the_fence") return ARCHIVAL.amber;
+  return ARCHIVAL.vermilion;
 }
 
 function truncateToWidth(
@@ -120,7 +106,6 @@ function wrapLines(
   let consumed = 0;
 
   for (const rawWord of words) {
-    // Hard-truncate unbroken overflowing words (e.g. long URLs)
     const word = truncateToWidth(ctx, rawWord, maxWidth);
     const candidate = current ? `${current} ${word}` : word;
     if (ctx.measureText(candidate).width <= maxWidth) {
@@ -144,37 +129,139 @@ function wrapLines(
     }
   }
 
-  if (current && lines.length < maxLines) {
-    lines.push(current);
-  }
-
+  if (current && lines.length < maxLines) lines.push(current);
   if (lines.length === maxLines && consumed < words.length) {
     lines[maxLines - 1] = truncateToWidth(ctx, `${lines[maxLines - 1]}…`, maxWidth);
   }
-
   return lines;
 }
 
-function drawRoundedPill(
+function drawPaperTexture(
   ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number
+  width: number,
+  height: number,
+  seed: number
 ): void {
-  const r = h / 2;
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.arcTo(x + w, y, x + w, y + r, r);
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-  ctx.lineTo(x + r, y + h);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.closePath();
+  ctx.fillStyle = ARCHIVAL.paper;
+  ctx.fillRect(0, 0, width, height);
+
+  // Deterministic archival fiber specks (zero Math.random flicker)
+  let s = seed % 2147483647;
+  const rand = () => {
+    s = (s * 48271) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+  const speckCount = Math.round((width * height) / 1100);
+  for (let i = 0; i < speckCount; i++) {
+    const x = Math.floor(rand() * width);
+    const y = Math.floor(rand() * height);
+    const w = rand() > 0.7 ? 2 : 1;
+    const h = rand() > 0.8 ? 2 : 1;
+    ctx.fillStyle =
+      i % 3 === 0 ? "rgba(255, 252, 245, 0.06)" : "rgba(18, 16, 14, 0.035)";
+    ctx.fillRect(x, y, w, h);
+  }
+
+  // Faint 1px registration margin at 20px inset
+  ctx.strokeStyle = "rgba(18, 16, 14, 0.14)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(20.5, 20.5, width - 41, height - 41);
 }
 
-function drawTiltedStamp(
+function drawPersonaSigil(
+  ctx: CanvasRenderingContext2D,
+  persona: PersonaId,
+  x: number,
+  y: number,
+  size: number,
+  accent: string
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  const k = size / 64;
+  ctx.scale(k, k);
+
+  // Archival square badge
+  ctx.fillStyle = ARCHIVAL.ink;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, 64, 64, 12);
+  ctx.fill();
+
+  // Head silhouette on paper
+  ctx.fillStyle = ARCHIVAL.paper;
+  ctx.beginPath();
+  ctx.arc(32, 33, 17, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Shoulders bar
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.roundRect(14, 48, 36, 12, 6);
+  ctx.fill();
+
+  // Signature eyewear
+  if (persona === "vc") {
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.beginPath();
+    ctx.moveTo(17, 27);
+    ctx.lineTo(30, 27);
+    ctx.lineTo(28, 36);
+    ctx.lineTo(19, 35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(34, 27);
+    ctx.lineTo(47, 27);
+    ctx.lineTo(45, 35);
+    ctx.lineTo(36, 36);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(30, 30);
+    ctx.lineTo(34, 30);
+    ctx.stroke();
+  } else if (persona === "hn") {
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(18, 26, 12, 10, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(34, 26, 12, 10, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(30, 31);
+    ctx.lineTo(34, 31);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = ARCHIVAL.ink;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(24, 32, 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(40, 32, 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(30, 32);
+    ctx.lineTo(34, 32);
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(24, 32, 2.2, 0, Math.PI * 2);
+    ctx.arc(40, 32, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawPressroomStamp(
   ctx: CanvasRenderingContext2D,
   text: string,
   cx: number,
@@ -186,85 +273,23 @@ function drawTiltedStamp(
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(angleRad);
-  ctx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
+  ctx.font = `700 ${fontSize}px "Space Grotesk", sans-serif`;
   const textW = ctx.measureText(text).width;
-  const w = textW + fontSize * 1.4;
-  const h = fontSize * 2.1;
+  const w = textW + fontSize * 1.45;
+  const h = fontSize * 1.95;
+
+  // Unfilled double-border pressroom ink stamp
   ctx.strokeStyle = colorHex;
-  ctx.lineWidth = Math.max(3, Math.round(fontSize / 7));
-  ctx.fillStyle = "rgba(9, 9, 11, 0.72)";
-  ctx.beginPath();
-  ctx.roundRect(-w / 2, -h / 2, w, h, 8);
-  ctx.fill();
-  ctx.stroke();
+  ctx.lineWidth = Math.max(4, Math.round(fontSize / 7));
+  ctx.strokeRect(-w / 2, -h / 2, w, h);
+
+  ctx.lineWidth = Math.max(1.5, Math.round(fontSize / 16));
+  ctx.strokeRect(-w / 2 + 7, -h / 2 + 7, w - 14, h - 14);
+
   ctx.fillStyle = colorHex;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(text, 0, 1);
-  ctx.restore();
-}
-
-function drawSparkline(
-  ctx: CanvasRenderingContext2D,
-  trajectory: number[],
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  accentHex: string
-): void {
-  const pts = trajectory.length >= 2 ? trajectory : [50, trajectory[0] ?? 50];
-  ctx.save();
-
-  // Dashed 70 threshold line
-  const y70 = y + h * (1 - 70 / 100);
-  ctx.setLineDash([6, 6]);
-  ctx.strokeStyle = "rgba(16, 185, 129, 0.45)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(x, y70);
-  ctx.lineTo(x + w, y70);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.fillStyle = "rgba(16, 185, 129, 0.65)";
-  ctx.font = '600 13px "JetBrains Mono", monospace';
-  ctx.textAlign = "left";
-  ctx.textBaseline = "bottom";
-  ctx.fillText("70 FUNDED", x + 2, y70 - 4);
-
-  // Axis floor
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x, y + h);
-  ctx.lineTo(x + w, y + h);
-  ctx.stroke();
-
-  // Line path
-  ctx.strokeStyle = accentHex;
-  ctx.lineWidth = 4;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  pts.forEach((val, i) => {
-    const px = x + (i / Math.max(1, pts.length - 1)) * w;
-    const py = y + h * (1 - Math.max(0, Math.min(100, val)) / 100);
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  });
-  ctx.stroke();
-
-  // Dots
-  pts.forEach((val, i) => {
-    const px = x + (i / Math.max(1, pts.length - 1)) * w;
-    const py = y + h * (1 - Math.max(0, Math.min(100, val)) / 100);
-    ctx.fillStyle = i === pts.length - 1 ? accentHex : "#FAFAFA";
-    ctx.beginPath();
-    ctx.arc(px, py, i === pts.length - 1 ? 6 : 4, 0, Math.PI * 2);
-    ctx.fill();
-  });
-
+  ctx.fillText(text, 0, 2);
   ctx.restore();
 }
 
@@ -277,19 +302,19 @@ function downloadBlob(blob: Blob, filename: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  // Generous delay for slow mobile Safari downloads
   window.setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
 async function ensureFontsLoaded(): Promise<void> {
   if (typeof document === "undefined" || !("fonts" in document)) return;
   const loader = Promise.allSettled([
-    document.fonts.load('700 22px "Space Grotesk"'),
-    document.fonts.load('600 54px "Space Grotesk"'),
-    document.fonts.load('500 38px "Space Grotesk"'),
-    document.fonts.load('700 180px "JetBrains Mono"'),
-    document.fonts.load('600 26px "JetBrains Mono"'),
-    document.fonts.load('500 24px "JetBrains Mono"'),
+    document.fonts.load('italic 400 74px "Instrument Serif"'),
+    document.fonts.load('italic 400 52px "Instrument Serif"'),
+    document.fonts.load('700 48px "Space Grotesk"'),
+    document.fonts.load('700 32px "Space Grotesk"'),
+    document.fonts.load('700 142px "JetBrains Mono"'),
+    document.fonts.load('600 28px "JetBrains Mono"'),
+    document.fonts.load('500 20px "JetBrains Mono"'),
     document.fonts.ready,
   ]);
   await Promise.race([
@@ -320,28 +345,38 @@ export async function renderVerdictCardBlob(
 ): Promise<Blob> {
   await ensureFontsLoaded();
 
-  const personaLabel = PERSONA_DISPLAY[params.persona ?? "vc"].toUpperCase();
-  const artifactHeader = getArtifactHeader(params.verdict).toUpperCase();
-  const verdictLabel = getVerdictLabel(params.verdict);
+  const personaCfg = getPersona(params.persona);
+  const artifactHeader = getArtifactHeader(params.verdict);
   const stampLabel = getStampText(params.score, params.verdict);
-  const accent = getVerdictAccent(params.verdict);
+  const stampColor = getStampColor(params.verdict);
   const displayHost = getDisplayHost();
-  const footerAuthor = params.playerName
-    ? `Pitched by ${params.playerName} ✓`
-    : "Guest Pitcher";
+  const scorePathText = (
+    params.scoreTrajectory.length >= 2 ? params.scoreTrajectory : [50, params.score]
+  ).join(" → ");
+  const pitcherText = params.playerName
+    ? `PITCHED BY ${params.playerName.toUpperCase()} ✓`
+    : "GUEST PITCHER";
+  const quoteRaw =
+    params.sharpestQuote?.trim() ||
+    "Three rounds on the hotseat. Zero mercy. The receipts speak for themselves.";
   const challengeText = params.challengedRun
     ? params.score > params.challengedRun.score
-      ? `BEAT ${params.challengedRun.score}/100 (+${
+      ? `BEAT PREV ${params.challengedRun.score}/100 (+${
           params.score - params.challengedRun.score
         })`
       : params.score === params.challengedRun.score
-      ? `TIED ${params.challengedRun.score}/100`
-      : `VS ${params.challengedRun.score}/100`
+      ? `TIED PREV ${params.challengedRun.score}/100`
+      : `CHALLENGED ${params.challengedRun.score}/100`
     : null;
+
+  const seed = params.slug
+    .split("")
+    .reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17);
 
   const canvas = document.createElement("canvas");
 
   if (format === "story") {
+    // 1080 × 1920 Archival Print Editorial Poster (safe zones: 0-220 top, 1660-1920 bottom)
     const width = 1080;
     const height = 1920;
     canvas.width = width;
@@ -349,134 +384,141 @@ export async function renderVerdictCardBlob(
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas context unavailable.");
 
-    const baseGrad = ctx.createLinearGradient(0, 0, width, height);
-    baseGrad.addColorStop(0, "#09090B");
-    baseGrad.addColorStop(0.45, "#0D0D12");
-    baseGrad.addColorStop(1, "#111116");
-    ctx.fillStyle = baseGrad;
-    ctx.fillRect(0, 0, width, height);
+    drawPaperTexture(ctx, width, height, seed);
 
-    const tintGrad = ctx.createLinearGradient(0, 260, width, height);
-    tintGrad.addColorStop(0, "rgba(9, 9, 11, 0)");
-    tintGrad.addColorStop(1, accent.wash);
-    ctx.fillStyle = tintGrad;
-    ctx.fillRect(0, 0, width, height);
+    const mx = 64;
+    const innerW = width - mx * 2;
 
-    const radial = ctx.createRadialGradient(width / 2, 760, 40, width / 2, 760, 560);
-    radial.addColorStop(0, accent.glow);
-    radial.addColorStop(1, "rgba(9, 9, 11, 0)");
-    ctx.fillStyle = radial;
-    ctx.fillRect(0, 0, width, height);
+    // y=236: Heavy top masthead rules
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(mx, 236, innerW, 6);
+    ctx.fillRect(mx, 304, innerW, 2);
 
-    // Top pill below IG 220px safe zone
-    ctx.textAlign = "center";
-    ctx.font = '700 26px "JetBrains Mono", monospace';
-    const topLabel = `HOTSEAT · ${personaLabel}`;
-    const topPillW = Math.max(300, ctx.measureText(topLabel).width + 64);
-    const topPillH = 60;
-    const topPillX = (width - topPillW) / 2;
-    const topPillY = 250;
-    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-    drawRoundedPill(ctx, topPillX, topPillY, topPillW, topPillH);
-    ctx.fill();
-    ctx.fillStyle = "#E4E4E7";
-    ctx.textBaseline = "middle";
-    ctx.fillText(topLabel, width / 2, topPillY + topPillH / 2 + 1);
     ctx.textBaseline = "alphabetic";
-
-    // Site pitched + clamped hostname
-    ctx.fillStyle = "#8C8C96";
-    ctx.font = '500 24px "JetBrains Mono", monospace';
-    ctx.fillText("SITE PITCHED", width / 2, 396);
-
-    let domainSize = 68;
-    ctx.font = `700 ${domainSize}px "Space Grotesk", sans-serif`;
-    while (domainSize > 38 && ctx.measureText(params.hostname).width > 900) {
-      domainSize -= 2;
-      ctx.font = `700 ${domainSize}px "Space Grotesk", sans-serif`;
-    }
-    ctx.fillStyle = "#FAFAFA";
-    ctx.fillText(truncateToWidth(ctx, params.hostname, 900), width / 2, 474);
-
-    // Giant numeric score /100
-    ctx.font = '700 184px "JetBrains Mono", monospace';
-    const mainScoreText = String(params.score);
-    const mainScoreW = ctx.measureText(mainScoreText).width;
-    ctx.font = '500 62px "JetBrains Mono", monospace';
-    const suffixText = "/100";
-    const suffixW = ctx.measureText(suffixText).width;
-    const totalScoreW = mainScoreW + suffixW + 8;
-    const scoreX = (width - totalScoreW) / 2;
-
     ctx.textAlign = "left";
-    ctx.fillStyle = "#FAFAFA";
-    ctx.font = '700 184px "JetBrains Mono", monospace';
-    ctx.fillText(mainScoreText, scoreX, 712);
-    ctx.fillStyle = "#71717A";
-    ctx.font = '500 62px "JetBrains Mono", monospace';
-    ctx.fillText(suffixText, scoreX + mainScoreW + 8, 712);
-    ctx.textAlign = "center";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 32px "Space Grotesk", sans-serif';
+    ctx.fillText("HOTSEAT", mx, 286);
 
-    // Tilted rubber stamp
-    drawTiltedStamp(ctx, stampLabel, width / 2, 818, accent.hex, -0.07, 30);
+    ctx.textAlign = "right";
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 20px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `ISSUE #${params.slug.toUpperCase()} · ${artifactHeader}`,
+      width - mx,
+      283
+    );
 
-    // Challenge callout pill
+    // y=324: Persona geometric sigil + Name + Role
+    drawPersonaSigil(ctx, personaCfg.id, mx, 326, 56, personaCfg.accent);
+    ctx.textAlign = "left";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 28px "Space Grotesk", sans-serif';
+    ctx.fillText(personaCfg.name, mx + 72, 353);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '500 18px "JetBrains Mono", monospace';
+    ctx.fillText(personaCfg.fullRole.toUpperCase(), mx + 72, 378);
+
+    // y=444: TARGET eyebrow + giant hostname + 4px rule at y=588
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 18px "JetBrains Mono", monospace';
+    ctx.fillText("TARGET:", mx, 444);
+
+    let hostSize = 84;
+    ctx.font = `700 ${hostSize}px "Space Grotesk", sans-serif`;
+    while (hostSize > 48 && ctx.measureText(params.hostname).width > innerW) {
+      hostSize -= 4;
+      ctx.font = `700 ${hostSize}px "Space Grotesk", sans-serif`;
+    }
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillText(truncateToWidth(ctx, params.hostname, innerW), mx, 538);
+
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(mx, 588, innerW, 4);
+
+    // y=628-1188 HERO: Massive Instrument Serif italic roast quote (~75% visual mass)
+    ctx.save();
+    ctx.fillStyle = personaCfg.accent;
+    ctx.globalAlpha = 0.22;
+    ctx.font = 'italic 400 160px "Instrument Serif", Georgia, serif';
+    ctx.fillText("“", mx - 10, 742);
+    ctx.restore();
+
+    let qSize = 74;
+    ctx.font = `italic 400 ${qSize}px "Instrument Serif", Georgia, serif`;
+    let qLines = wrapLines(ctx, quoteRaw, innerW - 12, 5);
+    while (qSize > 54 && qLines.length >= 5 && quoteRaw.length > 90) {
+      qSize -= 4;
+      ctx.font = `italic 400 ${qSize}px "Instrument Serif", Georgia, serif`;
+      qLines = wrapLines(ctx, quoteRaw, innerW - 12, 5);
+    }
+    const lineH = Math.round(qSize * 1.18);
+    const blockH = qLines.length * lineH;
+    const startY = 670 + Math.max(0, (500 - blockH) / 2) + Math.round(qSize * 0.72);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.textAlign = "left";
+    qLines.forEach((line, idx) => {
+      ctx.fillText(line, mx + 6, startY + idx * lineH);
+    });
+
+    // y=1260: Tilted unfilled double-border pressroom verdict stamp
+    drawPressroomStamp(ctx, stampLabel, width / 2, 1260, stampColor, -0.06, 48);
+
+    // y=1358-1506: #EAE4D6 ledger band (3px top/bottom rules, vertical divider x=420)
+    ctx.fillStyle = ARCHIVAL.ledger;
+    ctx.fillRect(mx, 1358, innerW, 148);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(mx, 1358, innerW, 3);
+    ctx.fillRect(mx, 1503, innerW, 3);
+    ctx.fillRect(420, 1358, 2, 148);
+
+    // Left ledger cell: 112px Mono score + /100
+    ctx.textAlign = "left";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 108px "JetBrains Mono", monospace';
+    const scoreStr = String(params.score);
+    const scoreW = ctx.measureText(scoreStr).width;
+    ctx.fillText(scoreStr, mx + 24, 1466);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 32px "JetBrains Mono", monospace';
+    ctx.fillText("/100", mx + 28 + scoreW, 1464);
+
+    // Right ledger cell: round trajectory + votes
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 28px "JetBrains Mono", monospace';
+    ctx.fillText(truncateToWidth(ctx, scorePathText, 560), 448, 1420);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 22px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `${params.fundVotes} FUND · ${params.passVotes} PASS`,
+      448,
+      1468
+    );
+
+    // y=1518: Optional inverted challenge bar
     if (challengeText) {
-      const beaten = params.score > (params.challengedRun?.score ?? 0);
-      ctx.font = '700 24px "JetBrains Mono", monospace';
-      const cw = Math.max(220, ctx.measureText(challengeText).width + 52);
-      const ch = 48;
-      ctx.fillStyle = beaten
-        ? "rgba(16, 185, 129, 0.16)"
-        : "rgba(255, 255, 255, 0.08)";
-      drawRoundedPill(ctx, (width - cw) / 2, 892, cw, ch);
-      ctx.fill();
-      ctx.fillStyle = beaten ? "#10B981" : "#D4D4D8";
+      ctx.fillStyle = ARCHIVAL.ink;
+      ctx.fillRect(mx, 1518, innerW, 46);
+      ctx.fillStyle = ARCHIVAL.paper;
+      ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(challengeText, width / 2, 916);
+      ctx.font = '700 20px "JetBrains Mono", monospace';
+      ctx.fillText(challengeText, width / 2, 1542);
       ctx.textBaseline = "alphabetic";
     }
 
-    // Rollercoaster 3-round sparkline with 70 line
-    drawSparkline(ctx, params.scoreTrajectory, 180, 978, 720, 122, accent.hex);
+    // y=1586-1636: Footer inside bottom safe zone
+    ctx.textAlign = "left";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(truncateToWidth(ctx, pitcherText, 540), mx, 1618);
 
-    // Sharpest AI roast quote (max 3 lines)
-    if (params.sharpestQuote && params.sharpestQuote.trim()) {
-      ctx.fillStyle = "#E4E4E7";
-      ctx.font = '500 36px "Space Grotesk", sans-serif';
-      const lines = wrapLines(ctx, `“${params.sharpestQuote.trim()}”`, 840, 3);
-      const startY = lines.length === 1 ? 1254 : lines.length === 2 ? 1226 : 1198;
-      lines.forEach((line, idx) => {
-        ctx.fillText(line, width / 2, startY + idx * 52);
-      });
-    }
-
-    // Audience count
-    ctx.fillStyle = "#8C8C96";
-    ctx.font = '500 25px "JetBrains Mono", monospace';
-    const metaItems = [`${params.fundVotes} Fund · ${params.passVotes} Pass`];
-    if (params.contradictionCount > 0) {
-      metaItems.push(
-        `${params.contradictionCount} caught claim${
-          params.contradictionCount === 1 ? "" : "s"
-        }`
-      );
-    }
-    ctx.fillText(metaItems.join("  ·  "), width / 2, 1458);
-
-    // Footer strictly above IG bottom 260px safe zone
-    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-    ctx.fillRect(140, 1508, width - 280, 2);
-
-    ctx.fillStyle = params.playerName ? "#FAFAFA" : "#A1A1AA";
-    ctx.font = '600 30px "Space Grotesk", sans-serif';
-    ctx.fillText(truncateToWidth(ctx, footerAuthor, 840), width / 2, 1564);
-
-    ctx.fillStyle = "#71717A";
-    ctx.font = '500 24px "JetBrains Mono", monospace';
-    ctx.fillText(truncateToWidth(ctx, displayHost, 840), width / 2, 1612);
+    ctx.textAlign = "right";
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 20px "JetBrains Mono", monospace';
+    ctx.fillText(truncateToWidth(ctx, displayHost, 380), width - mx, 1618);
   } else {
-    // 1200 × 675 (16:9) X & LinkedIn Card
+    // 1200 × 675 Archival Print X / LinkedIn Card
     const width = 1200;
     const height = 675;
     canvas.width = width;
@@ -484,124 +526,145 @@ export async function renderVerdictCardBlob(
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas context unavailable.");
 
-    const baseGrad = ctx.createLinearGradient(0, 0, width, height);
-    baseGrad.addColorStop(0, "#09090B");
-    baseGrad.addColorStop(0.55, "#0D0D12");
-    baseGrad.addColorStop(1, "#111116");
-    ctx.fillStyle = baseGrad;
-    ctx.fillRect(0, 0, width, height);
+    drawPaperTexture(ctx, width, height, seed + 99);
 
-    const tintGrad = ctx.createLinearGradient(0, height * 0.2, width, height);
-    tintGrad.addColorStop(0, "rgba(9, 9, 11, 0)");
-    tintGrad.addColorStop(1, accent.wash);
-    ctx.fillStyle = tintGrad;
-    ctx.fillRect(0, 0, width, height);
+    const leftX = 40;
+    const rightX = 1160;
+    const fullW = rightX - leftX;
+    const splitX = 792;
 
-    const radial = ctx.createRadialGradient(390, 270, 24, 390, 270, 420);
-    radial.addColorStop(0, accent.glow);
-    radial.addColorStop(1, "rgba(9, 9, 11, 0)");
-    ctx.fillStyle = radial;
-    ctx.fillRect(0, 0, width, height);
+    // Outer top/bottom heavy pressroom rules
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(leftX, 32, fullW, 6);
+    ctx.fillRect(leftX, 636, fullW, 4);
 
-    // Top row
+    // Masthead y=50-96
+    drawPersonaSigil(ctx, personaCfg.id, leftX + 2, 50, 38, personaCfg.accent);
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
-    ctx.fillStyle = "#A1A1AA";
-    ctx.font = '700 16px "Space Grotesk", sans-serif';
-    ctx.fillText(`HOTSEAT · ${personaLabel}`, 64, 62);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 24px "Space Grotesk", sans-serif';
+    ctx.fillText("HOTSEAT", leftX + 52, 78);
+
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 16px "JetBrains Mono", monospace';
+    ctx.fillText(`· ${personaCfg.name.toUpperCase()}`, leftX + 168, 76);
 
     ctx.textAlign = "right";
-    ctx.fillStyle = "#8C8C96";
-    ctx.font = '600 15px "JetBrains Mono", monospace';
-    ctx.fillText(artifactHeader, width - 64, 62);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 16px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `ISSUE #${params.slug.toUpperCase()} · ${artifactHeader}`,
+      rightX,
+      76
+    );
 
-    // Left column: Hostname + Giant Score + Stamp
-    ctx.textAlign = "left";
-    let domainFontSize = 44;
-    ctx.font = `700 ${domainFontSize}px "Space Grotesk", sans-serif`;
-    while (domainFontSize > 26 && ctx.measureText(params.hostname).width > 640) {
-      domainFontSize -= 2;
-      ctx.font = `700 ${domainFontSize}px "Space Grotesk", sans-serif`;
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(leftX, 100, fullW, 2);
+
+    // Vertical split rule at x=792
+    ctx.fillRect(splitX, 100, 2, 472);
+
+    // Left column (w=730)
+    const leftW = 730;
+    let domainSize = 44;
+    ctx.font = `700 ${domainSize}px "Space Grotesk", sans-serif`;
+    while (domainSize > 28 && ctx.measureText(params.hostname).width > leftW) {
+      domainSize -= 2;
+      ctx.font = `700 ${domainSize}px "Space Grotesk", sans-serif`;
     }
-    ctx.fillStyle = "#FAFAFA";
-    ctx.fillText(truncateToWidth(ctx, params.hostname, 640), 64, 154);
+    ctx.textAlign = "left";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillText(truncateToWidth(ctx, params.hostname, leftW), leftX, 162);
 
-    ctx.font = '700 128px "JetBrains Mono", monospace';
-    const mainScoreText = String(params.score);
-    const mainScoreW = ctx.measureText(mainScoreText).width;
-    ctx.fillText(mainScoreText, 64, 294);
-    ctx.fillStyle = "#71717A";
-    ctx.font = '500 44px "JetBrains Mono", monospace';
-    ctx.fillText("/100", 64 + mainScoreW + 6, 294);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(leftX, 184, leftW, 2);
 
-    // Verdict label + challenge pill
-    ctx.font = '600 18px "Space Grotesk", sans-serif';
-    const vW = Math.max(118, ctx.measureText(verdictLabel).width + 38);
-    ctx.fillStyle = accent.soft;
-    drawRoundedPill(ctx, 64, 326, vW, 38);
-    ctx.fill();
-    ctx.fillStyle = accent.hex;
+    // Oversized faint opening quote
+    ctx.save();
+    ctx.fillStyle = personaCfg.accent;
+    ctx.globalAlpha = 0.2;
+    ctx.font = 'italic 400 120px "Instrument Serif", Georgia, serif';
+    ctx.fillText("“", leftX - 8, 280);
+    ctx.restore();
+
+    let qSize = 52;
+    ctx.font = `italic 400 ${qSize}px "Instrument Serif", Georgia, serif`;
+    let qLines = wrapLines(ctx, quoteRaw, leftW - 14, 4);
+    while (qSize > 40 && qLines.length >= 4 && quoteRaw.length > 105) {
+      qSize -= 3;
+      ctx.font = `italic 400 ${qSize}px "Instrument Serif", Georgia, serif`;
+      qLines = wrapLines(ctx, quoteRaw, leftW - 14, 4);
+    }
+    const lineH = Math.round(qSize * 1.18);
+    const totalQuoteH = qLines.length * lineH;
+    const startY = 230 + Math.max(0, (296 - totalQuoteH) / 2) + Math.round(qSize * 0.72);
+    ctx.fillStyle = ARCHIVAL.ink;
+    qLines.forEach((line, idx) => {
+      ctx.fillText(line, leftX + 6, startY + idx * lineH);
+    });
+
+    // Right column (x=814..1158, w=344)
+    const rx = splitX + 24;
+    const rw = rightX - rx;
+
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(verdictLabel, 64 + vW / 2, 346);
-    if (challengeText) {
-      const beaten = params.score > (params.challengedRun?.score ?? 0);
-      ctx.font = '600 15px "JetBrains Mono", monospace';
-      const cw = ctx.measureText(challengeText).width + 28;
-      ctx.fillStyle = beaten
-        ? "rgba(16, 185, 129, 0.16)"
-        : "rgba(255, 255, 255, 0.08)";
-      drawRoundedPill(ctx, 64 + vW + 10, 326, cw, 38);
-      ctx.fill();
-      ctx.fillStyle = beaten ? "#10B981" : "#D4D4D8";
-      ctx.fillText(challengeText, 64 + vW + 10 + cw / 2, 346);
-    }
-    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 14px "JetBrains Mono", monospace';
+    ctx.fillText("VERDICT SCORE", rx + rw / 2, 146);
 
-    // Right column: tilted stamp + 3-round sparkline
-    drawTiltedStamp(ctx, stampLabel, 935, 166, accent.hex, -0.09, 20);
-    drawSparkline(ctx, params.scoreTrajectory, 756, 250, 378, 114, accent.hex);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 126px "JetBrains Mono", monospace';
+    const scoreStr = String(params.score);
+    const scoreW = ctx.measureText(scoreStr).width;
+    ctx.font = '600 32px "JetBrains Mono", monospace';
+    const denomW = ctx.measureText("/100").width;
+    const sStart = rx + (rw - (scoreW + denomW + 4)) / 2;
 
-    // Roast quote
-    if (params.sharpestQuote && params.sharpestQuote.trim()) {
-      ctx.textAlign = "left";
-      ctx.fillStyle = "#D4D4D8";
-      ctx.font = '500 24px "Space Grotesk", sans-serif';
-      const lines = wrapLines(ctx, `“${params.sharpestQuote.trim()}”`, 1072, 2);
-      lines.forEach((line, idx) => {
-        ctx.fillText(line, 64, 444 + idx * 36);
-      });
-    }
-
-    // Meta line
     ctx.textAlign = "left";
-    const metaParts = [
-      `${params.fundVotes} Fund · ${params.passVotes} Pass`,
-    ];
-    if (params.contradictionCount > 0) {
-      metaParts.push(
-        `${params.contradictionCount} caught claim${
-          params.contradictionCount === 1 ? "" : "s"
-        }`
-      );
-    }
-    ctx.fillStyle = "#8C8C96";
-    ctx.font = '500 15px "JetBrains Mono", monospace';
-    ctx.fillText(metaParts.join("  ·  "), 64, 548);
+    ctx.font = '700 126px "JetBrains Mono", monospace';
+    ctx.fillText(scoreStr, sStart, 282);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 32px "JetBrains Mono", monospace';
+    ctx.fillText("/100", sStart + scoreW + 4, 280);
 
-    // Hairline divider
-    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-    ctx.fillRect(64, 578, width - 128, 1);
+    // Tilted pressroom ink stamp
+    drawPressroomStamp(ctx, stampLabel, rx + rw / 2, 356, stampColor, -0.07, 22);
 
-    // Footer author left + dynamic host right (both clamped)
-    ctx.fillStyle = params.playerName ? "#FAFAFA" : "#A1A1AA";
-    ctx.font = '600 17px "Space Grotesk", sans-serif';
-    ctx.fillText(truncateToWidth(ctx, footerAuthor, 600), 64, 626);
+    // Archival ledger box
+    ctx.fillStyle = ARCHIVAL.ledger;
+    ctx.fillRect(rx, 434, rw, 108);
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(rx, 434, rw, 3);
+    ctx.fillRect(rx, 539, rw, 3);
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 20px "JetBrains Mono", monospace';
+    ctx.fillText(truncateToWidth(ctx, scorePathText, rw - 20), rx + rw / 2, 476);
+
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 16px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `${params.fundVotes} FUND · ${params.passVotes} PASS`,
+      rx + rw / 2,
+      514
+    );
+
+    // Footer divider y=572-636
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.fillRect(leftX, 572, fullW, 2);
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = ARCHIVAL.ink;
+    ctx.font = '700 17px "JetBrains Mono", monospace';
+    const footLeft = challengeText ? `${pitcherText}  ·  ${challengeText}` : pitcherText;
+    ctx.fillText(truncateToWidth(ctx, footLeft, 760), leftX, 612);
 
     ctx.textAlign = "right";
-    ctx.fillStyle = "#71717A";
-    ctx.font = '500 15px "JetBrains Mono", monospace';
-    ctx.fillText(truncateToWidth(ctx, displayHost, 380), width - 64, 626);
+    ctx.fillStyle = ARCHIVAL.muted;
+    ctx.font = '600 16px "JetBrains Mono", monospace';
+    ctx.fillText(truncateToWidth(ctx, displayHost, 320), rightX, 612);
   }
 
   return canvasToPngBlob(canvas);
@@ -619,9 +682,7 @@ export async function exportVerdictPng(
 }
 
 function checkNativeFileShareSupport(): boolean {
-  if (typeof navigator === "undefined" || typeof File === "undefined") {
-    return false;
-  }
+  if (typeof navigator === "undefined" || typeof File === "undefined") return false;
   if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
     return false;
   }
@@ -656,6 +717,7 @@ export function ScoreCardModal({
   onClose,
 }: ScoreCardModalProps) {
   const canNativeShareFiles = useMemo(() => checkNativeFileShareSupport(), []);
+  const personaCfg = getPersona(persona);
   const [format, setFormat] = useState<ShareCardFormat>(() =>
     canNativeShareFiles ? "story" : "x"
   );
@@ -671,6 +733,25 @@ export function ScoreCardModal({
     story: null,
     x: null,
   });
+  const latestPreviewUrlsRef = useRef<{ story: string | null; x: string | null }>({
+    story: null,
+    x: null,
+  });
+
+  useEffect(() => {
+    latestPreviewUrlsRef.current = previewUrls;
+  }, [previewUrls]);
+
+  useEffect(() => {
+    return () => {
+      if (latestPreviewUrlsRef.current.story) {
+        URL.revokeObjectURL(latestPreviewUrlsRef.current.story);
+      }
+      if (latestPreviewUrlsRef.current.x) {
+        URL.revokeObjectURL(latestPreviewUrlsRef.current.x);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -719,10 +800,8 @@ export function ScoreCardModal({
     ]
   );
 
-  // Pre-render & cache BOTH formats with stable dependencies so toggle & re-renders never flash
   useEffect(() => {
     let cancelled = false;
-
     Promise.all([
       renderVerdictCardBlob(cardParams, "story"),
       renderVerdictCardBlob(cardParams, "x"),
@@ -741,40 +820,20 @@ export function ScoreCardModal({
       .catch(() => {
         // Keep previous preview visible on transient error
       });
-
     return () => {
       cancelled = true;
     };
   }, [cardParams]);
 
-  // Revoke final preview URLs on unmount only
-  const latestPreviewUrlsRef = useRef<{ story: string | null; x: string | null }>({
-    story: null,
-    x: null,
-  });
-  useEffect(() => {
-    latestPreviewUrlsRef.current = previewUrls;
-  }, [previewUrls]);
-  useEffect(() => {
-    return () => {
-      if (latestPreviewUrlsRef.current.story) {
-        URL.revokeObjectURL(latestPreviewUrlsRef.current.story);
-      }
-      if (latestPreviewUrlsRef.current.x) {
-        URL.revokeObjectURL(latestPreviewUrlsRef.current.x);
-      }
-    };
-  }, []);
-
   const shareUrl = `${window.location.origin}/arena/${slug}`;
-  const verdictUpper = getVerdictLabel(verdict).toUpperCase();
-  const personaText = PERSONA_DISPLAY[persona];
+  const verdictUpper = getVerdictLabel(verdict);
   const quoteSnippet = sharpestQuote?.trim()
     ? ` “${sharpestQuote.trim().slice(0, 120)}${
         sharpestQuote.trim().length > 120 ? "…" : ""
       }”`
     : "";
-  const shareText = `I pitched ${hostname} to an ${personaText} and got ${verdictUpper} (${score}/100).${quoteSnippet} Beat me: ${shareUrl}`;
+  // Grammar fixed: no hardcoded "an"
+  const shareText = `I pitched ${hostname} to ${personaCfg.name} and got ${verdictUpper} (${score}/100).${quoteSnippet} Beat me: ${shareUrl}`;
 
   const flashToast = (msg: string) => {
     setToast(msg);
@@ -796,7 +855,6 @@ export function ScoreCardModal({
     const cachedBlob = blobsRef.current[format];
     const safeHost = hostname.replace(/[^a-zA-Z0-9.-]/g, "-");
 
-    // Synchronous mobile native file-share path (preserves Safari user activation!)
     if (cachedBlob && canNativeShareFiles) {
       const file = new File(
         [cachedBlob],
@@ -805,7 +863,6 @@ export function ScoreCardModal({
       );
       if (navigator.canShare?.({ files: [file] })) {
         try {
-          // Omit `url` so iOS/Android keeps the PNG attachment (URL is already in shareText)
           await navigator.share({
             files: [file],
             title: "HOTSEAT Verdict",
@@ -848,10 +905,11 @@ export function ScoreCardModal({
         flashToast("PNG downloaded — attach it in X!");
       }
 
-      const intentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(
-        shareText
-      )}`;
-      window.open(intentUrl, "_blank", "noopener,noreferrer");
+      window.open(
+        `https://x.com/intent/tweet?text=${encodeURIComponent(shareText)}`,
+        "_blank",
+        "noopener,noreferrer"
+      );
     } finally {
       setBusy(null);
     }
@@ -915,11 +973,7 @@ export function ScoreCardModal({
           </button>
         </div>
 
-        <div
-          className="share-format-toggle"
-          role="tablist"
-          aria-label="Card format"
-        >
+        <div className="share-format-toggle" role="tablist" aria-label="Card format">
           <button
             type="button"
             role="tab"
@@ -948,7 +1002,7 @@ export function ScoreCardModal({
           {previewUrls.story && (
             <img
               src={previewUrls.story}
-              alt={`${hostname} ${score}/100 ${getVerdictLabel(verdict)} Instagram Story card`}
+              alt={`${hostname} ${score}/100 ${verdictUpper} Instagram Story poster`}
               className="share-preview-img story"
               style={{ display: format === "story" ? "block" : "none" }}
             />
@@ -956,13 +1010,13 @@ export function ScoreCardModal({
           {previewUrls.x && (
             <img
               src={previewUrls.x}
-              alt={`${hostname} ${score}/100 ${getVerdictLabel(verdict)} X card`}
+              alt={`${hostname} ${score}/100 ${verdictUpper} X card`}
               className="share-preview-img x"
               style={{ display: format === "x" ? "block" : "none" }}
             />
           )}
           {!activePreviewUrl && (
-            <div className="share-preview-loading">Rendering card…</div>
+            <div className="share-preview-loading">Typesetting poster…</div>
           )}
         </div>
 

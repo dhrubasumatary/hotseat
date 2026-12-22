@@ -26,6 +26,10 @@ function getAudioBus(): { ctx: AudioContext; out: AudioNode } | null {
   }
 }
 
+export function getSharedAudioContext(): AudioContext | null {
+  return getAudioBus()?.ctx ?? null;
+}
+
 export function warmAudioContext(): void {
   try {
     getAudioBus();

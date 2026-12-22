@@ -96,16 +96,24 @@ export function LiveBrowserPane({
         )}
       </div>
       <div className="site-card">
-        {ogImage && !ogBroken && (
-          <img
-            src={ogImage}
-            alt={`${hostname} preview`}
-            className="site-card-thumb"
-            style={{ display: ogLoaded ? "block" : "none" }}
-            onLoad={() => setLoadedOgUrl(ogImage)}
-            onError={() => setBrokenOgUrl(ogImage)}
-          />
-        )}
+        <div className="site-card-thumb-slot">
+          {ogImage && !ogBroken && (
+            <img
+              src={ogImage}
+              alt={`${hostname} preview`}
+              className="site-card-thumb"
+              style={{ opacity: ogLoaded ? 1 : 0 }}
+              onLoad={() => setLoadedOgUrl(ogImage)}
+              onError={() => setBrokenOgUrl(ogImage)}
+            />
+          )}
+          {!ogLoaded && (
+            <div className="site-card-thumb-fallback" aria-hidden="true">
+              <Globe size={18} />
+              <span>{hostname}</span>
+            </div>
+          )}
+        </div>
 
         <div className="site-card-row">
           {!iconBroken ? (
@@ -173,33 +181,28 @@ export function LiveBrowserPane({
           </div>
         </div>
 
-        {showBlurb && (
-          <p
-            style={{
-              margin: 0,
-              fontSize: 12,
-              lineHeight: 1.45,
-              color: "var(--muted)",
-              display: "-webkit-box",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
-          >
-            {rawBlurb}
-          </p>
-        )}
+        <p className="site-card-blurb">{showBlurb ? rawBlurb : "\u00A0"}</p>
 
-        {hasLiveStream && (
-          <button
-            type="button"
-            className="site-card-watch"
-            onClick={() => setPipOpen(true)}
-          >
-            <MonitorPlay size={13} aria-hidden="true" />
-            <span>Watch Live Browser</span>
-          </button>
-        )}
+        <div className="site-card-footer-slot">
+          {hasLiveStream ? (
+            <button
+              type="button"
+              className="site-card-watch"
+              onClick={() => setPipOpen(true)}
+            >
+              <MonitorPlay size={13} aria-hidden="true" />
+              <span>Watch Live Browser</span>
+            </button>
+          ) : (
+            <span className="finished-note">
+              {status === "finished"
+                ? "Live browser closed"
+                : status === "scouting"
+                ? "Launching live browser…"
+                : "Site snapshot ready"}
+            </span>
+          )}
+        </div>
       </div>
 
       {pipOpen && hasLiveStream && embedLiveViewUrl && (

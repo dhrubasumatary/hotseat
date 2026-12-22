@@ -5,15 +5,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
 import { getOrCreateClientKey } from "../utils/clientKey";
+import { PERSONA_LIST, getPersona, type PersonaId } from "../utils/personas";
 import { warmAudioContext } from "../utils/soundFx";
-
-type PersonaId = "vc" | "hn" | "buyer";
-
-const PERSONA_OPTIONS: Array<{ id: PersonaId; label: string; hint: string }> = [
-  { id: "vc", label: "Tier-1 VC", hint: "Will shred your moat, margins & churn" },
-  { id: "hn", label: "Brutal HN Critic", hint: "Will call you a wrapper & link an OSS clone" },
-  { id: "buyer", label: "Enterprise Buyer", hint: "Will bury you in SOC2, ROI & procurement" },
-];
+import { PersonaAvatar } from "./PersonaAvatar";
 
 const PRESET_TARGETS = [
   { label: "convex.dev", url: "https://www.convex.dev" },
@@ -84,8 +78,8 @@ export function Home({ onOpenArena }: HomeProps) {
   );
   const featuredRoast = useQuery(api.arenas.getFeaturedRoast);
 
-  const activePersonaHint =
-    PERSONA_OPTIONS.find((p) => p.id === persona)?.hint ?? "";
+  const activePersonaCfg = getPersona(persona);
+  const activePersonaHint = activePersonaCfg.hint;
 
   useEffect(() => {
     if (!auth.isAuthenticated && galleryTab === "mine") {
@@ -283,28 +277,42 @@ export function Home({ onOpenArena }: HomeProps) {
             role="radiogroup"
             aria-label="Choose interviewer persona"
           >
-            {PERSONA_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={persona === opt.id}
-                className={`persona-chip ${persona === opt.id ? "active" : ""}`}
-                onClick={() => setPersona(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {PERSONA_LIST.map((opt) => {
+              const selected = persona === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`persona-chip persona-char-chip ${selected ? "active" : ""}`}
+                  style={selected ? { borderColor: opt.accent } : undefined}
+                  onClick={() => setPersona(opt.id)}
+                >
+                  <PersonaAvatar
+                    persona={opt.id}
+                    size={32}
+                    reaction={selected ? "speaking" : "idle"}
+                  />
+                  <span className="persona-chip-text">
+                    <span className="persona-chip-name">{opt.name}</span>
+                    <span className="persona-chip-role">{opt.shortRole}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
           <p className="persona-hint-caption" aria-live="polite">
             {activePersonaHint}
           </p>
 
-          {error && (
-            <p role="alert" aria-live="polite" className="home-error">
-              {error}
-            </p>
-          )}
+          <div className="home-error-slot">
+            {error && (
+              <p role="alert" aria-live="polite" className="home-error">
+                {error}
+              </p>
+            )}
+          </div>
 
           <div className="preset-links">
             <span>Try a demo:</span>
@@ -334,58 +342,62 @@ export function Home({ onOpenArena }: HomeProps) {
             ))}
           </div>
 
-          {featuredRoast && (
-            <div className="featured-roast-bar">
-              <audio
-                ref={roastAudioRef}
-                onEnded={() => setRoastPlaying(false)}
-                onPause={() => setRoastPlaying(false)}
-                style={{ display: "none" }}
-              />
-              <button
-                type="button"
-                className={`featured-roast-play ${roastPlaying ? "playing" : ""}`}
-                onClick={toggleFeaturedRoast}
-              >
-                {roastPlaying ? (
-                  <>
-                    <Square size={11} aria-hidden="true" />
-                    <span>Stop</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="roast-mini-bars" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    <Play size={11} aria-hidden="true" />
-                    <span>PLAY ROAST</span>
-                  </>
-                )}
-              </button>
-              <a
-                href={`/arena/${featuredRoast.slug}`}
-                className="featured-roast-link"
-                onClick={(e) => {
-                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                    e.preventDefault();
-                    onOpenArena(featuredRoast.slug);
-                  }
-                }}
-              >
-                <span className="featured-roast-host" translate="no">
-                  {featuredRoast.hostname}
-                </span>
-                <span className="featured-roast-sep" aria-hidden="true">
-                  ·
-                </span>
-                <span className="featured-roast-quote">
-                  “{featuredRoast.vcQuestion}”
-                </span>
-              </a>
-            </div>
-          )}
+          <div className="featured-roast-slot">
+            {featuredRoast === undefined ? (
+              <div className="featured-roast-skeleton shimmer" aria-hidden="true" />
+            ) : featuredRoast ? (
+              <div className="featured-roast-bar">
+                <audio
+                  ref={roastAudioRef}
+                  onEnded={() => setRoastPlaying(false)}
+                  onPause={() => setRoastPlaying(false)}
+                  style={{ display: "none" }}
+                />
+                <button
+                  type="button"
+                  className={`featured-roast-play ${roastPlaying ? "playing" : ""}`}
+                  onClick={toggleFeaturedRoast}
+                >
+                  {roastPlaying ? (
+                    <>
+                      <Square size={11} aria-hidden="true" />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="roast-mini-bars" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <Play size={11} aria-hidden="true" />
+                      <span>PLAY ROAST</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={`/arena/${featuredRoast.slug}`}
+                  className="featured-roast-link"
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                      e.preventDefault();
+                      onOpenArena(featuredRoast.slug);
+                    }
+                  }}
+                >
+                  <span className="featured-roast-host" translate="no">
+                    {featuredRoast.hostname}
+                  </span>
+                  <span className="featured-roast-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="featured-roast-quote">
+                    “{featuredRoast.vcQuestion}”
+                  </span>
+                </a>
+              </div>
+            ) : null}
+          </div>
         </section>
 
         <section className="gallery-section" aria-label="Recent pitches">
@@ -454,7 +466,15 @@ export function Home({ onOpenArena }: HomeProps) {
           </div>
 
           {curatedResult.list === undefined ? (
-            <div className="gallery-state">Loading pitches…</div>
+            <div className="gallery-grid" aria-busy="true" aria-label="Loading pitches">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="gallery-tile skeleton shimmer" aria-hidden="true">
+                  <div className="skeleton-line short" />
+                  <div className="skeleton-line long" />
+                  <div className="skeleton-line mid" />
+                </div>
+              ))}
+            </div>
           ) : curatedResult.list.length === 0 ? (
             <div className="gallery-state">
               {galleryTab === "mine"
