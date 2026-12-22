@@ -1,6 +1,7 @@
+import * as Sentry from "@sentry/react";
 import { useMutation, useQuery } from "convex/react";
 import {
-  ArrowUpRight,
+  ArrowRight,
   Flame,
   Globe,
   Loader2,
@@ -12,7 +13,7 @@ import {
   Sparkles,
   Tv,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
 
@@ -71,6 +72,10 @@ export function Home({ onOpenArena }: HomeProps) {
     limit: 18,
   });
 
+  useEffect(() => {
+    document.title = "HOTSEAT — Live AI VC Pitch Interrogation";
+  }, []);
+
   const launchTarget = async (targetUrl: string) => {
     const clean = targetUrl.trim();
     if (!clean) {
@@ -88,6 +93,7 @@ export function Home({ onOpenArena }: HomeProps) {
       });
       onOpenArena(res.slug);
     } catch (err) {
+      Sentry.captureException(err);
       setError(
         err instanceof Error ? err.message : "Could not launch arena session."
       );
@@ -100,25 +106,23 @@ export function Home({ onOpenArena }: HomeProps) {
     await launchTarget(urlInput);
   };
 
-  const liveCount = arenas?.filter((a) => a.status === "live" || a.status === "scouting").length ?? 0;
+  const liveCount =
+    arenas?.filter((a) => a.status === "live" || a.status === "scouting").length ?? 0;
 
   return (
     <div>
       <header className="studio-header">
         <div className="header-left">
           <div className="brand-mark">
-            <span className="on-air-dot" aria-hidden="true" />
+            <span className={`on-air-dot ${liveCount > 0 ? "" : "idle"}`} aria-hidden="true" />
             <Flame size={17} color="#FF3B30" aria-hidden="true" />
             <span translate="no">HOTSEAT</span>
           </div>
-          <span className="pill hide-mobile" style={{ padding: "2px 8px", fontSize: 10 }}>
-            AI VC BROADCAST DESK
-          </span>
         </div>
 
         <div className="header-actions">
           {arenas && (
-            <span className="pill live" style={{ fontSize: 10 }}>
+            <span className={`pill ${liveCount > 0 ? "live" : ""}`} style={{ fontSize: 10 }}>
               {liveCount > 0 ? `${liveCount} LIVE` : `${arenas.length} ARENAS`}
             </span>
           )}
@@ -141,7 +145,6 @@ export function Home({ onOpenArena }: HomeProps) {
               >
                 <LogIn size={14} aria-hidden="true" />
                 <span>Sign In</span>
-                <span className="hide-mobile">(WorkOS)</span>
               </button>
             ))}
         </div>
@@ -158,9 +161,9 @@ export function Home({ onOpenArena }: HomeProps) {
             <span style={{ color: "var(--red)" }}>HOTSEAT</span>.
           </h1>
           <p className="hero-subtitle">
-            An AI VC opens your live site on screen, pulls real Reddit &amp;
-            competitor receipts, grills your weakest claim by voice, and catches
-            contradictions across 3 live rounds in front of a multiplayer audience.
+            An AI VC opens your live site, pulls real Reddit &amp; competitor
+            proof, grills your weakest claim by voice, and catches contradictions
+            across 3 live rounds in front of a live audience.
           </p>
 
           <form className="url-launch-form" onSubmit={handleSubmit}>
@@ -235,41 +238,32 @@ export function Home({ onOpenArena }: HomeProps) {
           </div>
         </section>
 
-        <section className="pipeline-strip" aria-label="Broadcast pipeline">
+        <section className="pipeline-strip pipeline-strip-3" aria-label="How Hotseat works">
           <div className="pipeline-node">
             <div className="pipeline-node-title">
-              <span>01 // Anchor Browser</span>
-              <Globe size={13} color="#10B981" aria-hidden="true" />
+              <span>01 · We inspect your live site</span>
+              <Globe size={14} color="#10B981" aria-hidden="true" />
             </div>
             <div className="pipeline-node-desc">
-              Opens your live URL in a stealth session and extracts hero claims &amp; metadata.
+              Opens your real landing page to lock onto your boldest headline and positioning.
             </div>
           </div>
           <div className="pipeline-node">
             <div className="pipeline-node-title">
-              <span>02 // Treg Receipts</span>
-              <Search size={13} color="#F59E0B" aria-hidden="true" />
+              <span>02 · We pull real Reddit &amp; rival proof</span>
+              <Search size={14} color="#F59E0B" aria-hidden="true" />
             </div>
             <div className="pipeline-node-desc">
-              Pulls real Reddit criticism &amp; competitor SERPs with micro-USD cost tracking.
+              Surfaces actual user complaints, pricing pressure, and competing alternatives.
             </div>
           </div>
           <div className="pipeline-node">
             <div className="pipeline-node-title">
-              <span>03 // AssemblyAI Voice</span>
-              <Mic size={13} color="#FF3B30" aria-hidden="true" />
+              <span>03 · Defend your pitch live by voice</span>
+              <Mic size={14} color="#FF3B30" aria-hidden="true" />
             </div>
             <div className="pipeline-node-desc">
-              AI VC speaks via TTS-1.1; push-to-talk streams STT with auto socket-close guards.
-            </div>
-          </div>
-          <div className="pipeline-node">
-            <div className="pipeline-node-title">
-              <span>04 // Supermemory</span>
-              <ShieldCheck size={13} color="#10B981" aria-hidden="true" />
-            </div>
-            <div className="pipeline-node-desc">
-              Indexes every round claim and flags contradictions in real time.
+              Answer 3 tough rounds out loud or by typing while we track contradictions and votes.
             </div>
           </div>
         </section>
@@ -277,8 +271,8 @@ export function Home({ onOpenArena }: HomeProps) {
         <section className="feed-section">
           <div className="feed-header">
             <h2 className="feed-title">
-              <span className="on-air-dot" aria-hidden="true" />
-              Live &amp; Recent Hotseat Arenas
+              <span className={`on-air-dot ${liveCount > 0 ? "" : "idle"}`} aria-hidden="true" />
+              Live &amp; Recent Arenas
             </h2>
 
             <div className="search-box">
@@ -298,7 +292,7 @@ export function Home({ onOpenArena }: HomeProps) {
 
           {arenas === undefined ? (
             <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-              Subscribing to Convex live arena feed…
+              Loading live arenas…
             </div>
           ) : arenas.length === 0 ? (
             <div
@@ -320,26 +314,59 @@ export function Home({ onOpenArena }: HomeProps) {
                   arena.status === "finished" && arena.verdict
                     ? arena.verdict.replace(/_/g, " ")
                     : arena.status === "scouting"
-                    ? "SCOUTING"
+                    ? "PREPARING"
                     : arena.status === "live"
                     ? `R${arena.currentRound}/3 LIVE`
                     : "ERROR";
 
+                const ctaLabel =
+                  arena.status === "finished"
+                    ? "View Verdict"
+                    : arena.status === "error"
+                    ? "Retry"
+                    : "Join Live";
+
                 const href = `/arena/${arena.slug}`;
 
                 return (
-                  <article key={arena._id} className="arena-card">
+                  <a
+                    key={arena._id}
+                    href={href}
+                    className="arena-card"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        onOpenArena(arena.slug);
+                      }
+                    }}
+                  >
                     <div>
                       <div className="arena-card-top">
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div className="arena-host" translate="no">
                             {arena.hostname}
                           </div>
                           <div
                             className="mono"
-                            style={{ fontSize: 10, color: "var(--dim)", marginTop: 2 }}
+                            style={{
+                              fontSize: 10,
+                              color: "var(--dim)",
+                              marginTop: 3,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              flexWrap: "wrap",
+                            }}
                           >
-                            /{arena.slug} · {arena.source.toUpperCase()}
+                            <span>/{arena.slug}</span>
+                            {arena.source === "photon" && (
+                              <span
+                                className="pill"
+                                style={{ padding: "1px 5px", fontSize: 9 }}
+                              >
+                                PHOTON
+                              </span>
+                            )}
                           </div>
                         </div>
                         <span className={`pill ${badgeClass}`} style={{ fontSize: 10 }}>
@@ -351,27 +378,17 @@ export function Home({ onOpenArena }: HomeProps) {
 
                     <div className="arena-card-footer">
                       <span>
-                        SCORE:{" "}
+                        SCORE{" "}
                         <strong style={{ color: "var(--ink)" }}>
                           {arena.score}/100
                         </strong>{" "}
-                        · {arena.fundVotes}F/{arena.passVotes}P
+                        · {arena.fundVotes} Fund · {arena.passVotes} Pass
                       </span>
-                      <a
-                        href={href}
-                        className="btn"
-                        style={{ padding: "5px 10px", fontSize: 11 }}
-                        onClick={(e) => {
-                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                            e.preventDefault();
-                            onOpenArena(arena.slug);
-                          }
-                        }}
-                      >
-                        Spectate <ArrowUpRight size={12} aria-hidden="true" />
-                      </a>
+                      <span className="arena-cta">
+                        {ctaLabel} <ArrowRight size={13} aria-hidden="true" />
+                      </span>
                     </div>
-                  </article>
+                  </a>
                 );
               })}
             </div>

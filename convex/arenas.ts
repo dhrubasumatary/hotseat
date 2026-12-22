@@ -560,12 +560,41 @@ export const recordEvent = internalMutation({
     message: v.string(),
   },
   handler: async (ctx, args) => {
+    const arena = await ctx.db.get(args.arenaId);
+    if (!arena) return;
     await ctx.db.insert("events", {
       arenaId: args.arenaId,
       partner: args.partner,
       message: args.message,
       createdAt: Date.now(),
     });
+  },
+});
+
+export const attachAnchorSession = internalMutation({
+  args: {
+    arenaId: v.id("arenas"),
+    sessionId: v.optional(v.string()),
+    liveViewUrl: v.optional(v.string()),
+    anchorStatus: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const arena = await ctx.db.get(args.arenaId);
+    if (!arena) {
+      return { shouldCloseImmediately: true };
+    }
+    if (arena.status === "finished" || arena.status === "error") {
+      return { shouldCloseImmediately: true };
+    }
+    const nextSitePreview = arena.sitePreview
+      ? { ...arena.sitePreview, anchorStatus: args.anchorStatus }
+      : undefined;
+    await ctx.db.patch(args.arenaId, {
+      ...(args.sessionId ? { anchorSessionId: args.sessionId } : {}),
+      ...(args.liveViewUrl ? { liveViewUrl: args.liveViewUrl } : {}),
+      ...(nextSitePreview ? { sitePreview: nextSitePreview } : {}),
+    });
+    return { shouldCloseImmediately: false };
   },
 });
 
@@ -636,23 +665,41 @@ export const openArenaWithRoundOne = internalMutation({
     vcAudioStorageId: v.optional(v.id("_storage")),
   },
   handler: async (ctx, args) => {
+    const arena = await ctx.db.get(args.arenaId);
+    if (!arena) return;
+    const mergedSitePreview = args.sitePreview
+      ? {
+          ...args.sitePreview,
+          anchorStatus: arena.liveViewUrl
+            ? "live_stream"
+            : args.sitePreview.anchorStatus,
+        }
+      : undefined;
     await ctx.db.patch(args.arenaId, {
       status: "live",
       currentRound: 1,
-      liveViewUrl: args.liveViewUrl,
-      anchorSessionId: args.anchorSessionId,
+      liveViewUrl: args.liveViewUrl ?? arena.liveViewUrl,
+      anchorSessionId: args.anchorSessionId ?? arena.anchorSessionId,
       pageHeadline: args.pageHeadline,
       pageSummary: args.pageSummary,
-      sitePreview: args.sitePreview,
+      sitePreview: mergedSitePreview,
     });
-    await ctx.db.insert("rounds", {
-      arenaId: args.arenaId,
-      roundNumber: 1,
-      vcQuestion: args.vcQuestion,
-      vcAudioStorageId: args.vcAudioStorageId,
-      targetWeakness: args.targetWeakness,
-      createdAt: Date.now(),
-    });
+    const existingRound1 = await ctx.db
+      .query("rounds")
+      .withIndex("by_arena", (q) =>
+        q.eq("arenaId", args.arenaId).eq("roundNumber", 1)
+      )
+      .unique();
+    if (!existingRound1) {
+      await ctx.db.insert("rounds", {
+        arenaId: args.arenaId,
+        roundNumber: 1,
+        vcQuestion: args.vcQuestion,
+        vcAudioStorageId: args.vcAudioStorageId,
+        targetWeakness: args.targetWeakness,
+        createdAt: Date.now(),
+      });
+    }
   },
 });
 
@@ -663,6 +710,9 @@ export const applyRoundGradeAndAdvance = internalMutation({
     scoreDelta: v.number(),
     judgeNote: v.string(),
     contradictionFlag: v.optional(v.string()),
+    supermemoryStatus: v.optional(
+      v.union(v.literal("indexed"), v.literal("queued"), v.literal("failed"))
+    ),
     nextVcQuestion: v.optional(v.string()),
     nextTargetWeakness: v.optional(v.string()),
     nextVcAudioStorageId: v.optional(v.id("_storage")),
@@ -685,11 +735,13 @@ export const applyRoundGradeAndAdvance = internalMutation({
       )
       .unique();
     if (!round) return;
+    if (round.judgeNote) return;
 
     await ctx.db.patch(round._id, {
       scoreDelta: args.scoreDelta,
       judgeNote: args.judgeNote,
       contradictionFlag: args.contradictionFlag,
+      ...(args.supermemoryStatus ? { supermemoryStatus: args.supermemoryStatus } : {}),
     });
 
     if (args.contradictionFlag) {
@@ -750,6 +802,8 @@ export const markArenaError = internalMutation({
     errorMessage: v.string(),
   },
   handler: async (ctx, args) => {
+    const arena = await ctx.db.get(args.arenaId);
+    if (!arena) return;
     await ctx.db.patch(args.arenaId, {
       status: "error",
       errorMessage: args.errorMessage,
@@ -759,6 +813,32 @@ export const markArenaError = internalMutation({
       partner: "convex",
       message: `Pipeline error: ${args.errorMessage}`,
       createdAt: Date.now(),
+    });
+    if (arena.anchorSessionId) {
+      await ctx.scheduler.runAfter(0, internal.pipeline.cleanupAnchorSession, {
+        arenaId: args.arenaId,
+        sessionId: arena.anchorSessionId,
+      });
+    }
+  },
+});
+
+export const attachRoundAudio = internalMutation({
+  args: {
+    arenaId: v.id("arenas"),
+    roundNumber: v.number(),
+    vcAudioStorageId: v.id("_storage"),
+  },
+  handler: async (ctx, args) => {
+    const round = await ctx.db
+      .query("rounds")
+      .withIndex("by_arena", (q) =>
+        q.eq("arenaId", args.arenaId).eq("roundNumber", args.roundNumber)
+      )
+      .unique();
+    if (!round) return;
+    await ctx.db.patch(round._id, {
+      vcAudioStorageId: args.vcAudioStorageId,
     });
   },
 });
@@ -786,6 +866,12 @@ export const deleteArenaBySlugInternal = internalMutation({
       ctx.db.query("receipts").withIndex("by_arena", (q) => q.eq("arenaId", arena._id)).collect(),
       ctx.db.query("events").withIndex("by_arena", (q) => q.eq("arenaId", arena._id)).collect(),
     ]);
+    if (arena.anchorSessionId) {
+      await ctx.scheduler.runAfter(0, internal.pipeline.cleanupAnchorSession, {
+        arenaId: arena._id,
+        sessionId: arena.anchorSessionId,
+      });
+    }
     for (const r of rounds) {
       if (r.vcAudioStorageId) {
         await ctx.storage.delete(r.vcAudioStorageId).catch(() => {});

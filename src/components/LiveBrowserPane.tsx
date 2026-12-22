@@ -1,12 +1,5 @@
-import { ExternalLink, Globe, Lock, Radio, ShieldCheck } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Globe, Lock, Radio } from "lucide-react";
 import { useMemo, useState } from "react";
-
-interface ArenaEvent {
-  _id: string;
-  partner: string;
-  message: string;
-  createdAt: number;
-}
 
 interface SitePreviewData {
   title: string;
@@ -25,7 +18,6 @@ interface LiveBrowserPaneProps {
   liveViewUrl?: string;
   pageHeadline?: string;
   sitePreview?: SitePreviewData;
-  events: ArenaEvent[];
 }
 
 export function LiveBrowserPane({
@@ -35,12 +27,11 @@ export function LiveBrowserPane({
   liveViewUrl,
   pageHeadline,
   sitePreview,
-  events,
 }: LiveBrowserPaneProps) {
   const [ogLoaded, setOgLoaded] = useState(false);
   const [ogBroken, setOgBroken] = useState(false);
   const [iconBroken, setIconBroken] = useState(false);
-  const [viewMode, setViewMode] = useState<"stream" | "dossier">("stream");
+  const [streamExpanded, setStreamExpanded] = useState(false);
 
   const embedLiveViewUrl = useMemo(() => {
     if (!liveViewUrl) return undefined;
@@ -56,15 +47,10 @@ export function LiveBrowserPane({
     }
   }, [liveViewUrl]);
 
-  const hasLiveStream = Boolean(embedLiveViewUrl && status !== "finished");
-  const showLiveIframe = hasLiveStream && viewMode === "stream";
-  const badgeText = hasLiveStream
-    ? "LIVE STREAM"
-    : status === "scouting"
-    ? "SCOUTING"
-    : status === "finished"
-    ? "DOSSIER ARCHIVED"
-    : "SITE DOSSIER";
+  const hasLiveStream = Boolean(
+    embedLiveViewUrl && (status === "live" || status === "scouting")
+  );
+  const showLiveIframe = hasLiveStream && streamExpanded;
 
   const favicon =
     sitePreview?.faviconUrl ||
@@ -75,77 +61,46 @@ export function LiveBrowserPane({
       <div className="pane-header">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>
           <Globe size={13} color="#10B981" aria-hidden="true" />
-          ANCHOR // LIVE PROOF
+          LIVE SITE
         </span>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, whiteSpace: "nowrap" }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {hasLiveStream && (
             <button
               type="button"
-              className="btn"
-              style={{ padding: "2px 8px", fontSize: 10 }}
-              onClick={() =>
-                setViewMode((prev) => (prev === "stream" ? "dossier" : "stream"))
-              }
+              className={`btn ${streamExpanded ? "btn-emerald" : ""}`}
+              style={{ padding: "3px 9px", fontSize: 10 }}
+              onClick={() => setStreamExpanded((prev) => !prev)}
             >
-              {viewMode === "stream" ? "VIEW DOSSIER" : "BACK TO STREAM"}
+              {streamExpanded ? (
+                <>
+                  <EyeOff size={11} aria-hidden="true" /> Hide Live Browser
+                </>
+              ) : (
+                <>
+                  <Eye size={11} aria-hidden="true" /> Watch Live Browser
+                </>
+              )}
             </button>
           )}
-          <span
-            className={`pill ${hasLiveStream ? "funded" : ""}`}
-            style={{ padding: "2px 8px", fontSize: 10 }}
-          >
-            {hasLiveStream && <ShieldCheck size={11} color="#10B981" aria-hidden="true" />}
-            {badgeText}
-          </span>
         </span>
       </div>
 
       <div className="pane-body">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            padding: "6px 10px",
-            borderRadius: 5,
-            background: "var(--surface-inset)",
-            border: "1px solid var(--border)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 11,
-            color: "var(--muted)",
-          }}
-        >
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              minWidth: 0,
-            }}
-          >
-            <Lock size={11} color="#10B981" aria-hidden="true" />
+        <div className="site-url-bar">
+          <span className="site-url-text">
+            <Lock size={11} color="#10B981" style={{ flexShrink: 0 }} aria-hidden="true" />
             <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
               {url}
             </span>
           </span>
           <a
-            href={embedLiveViewUrl || url}
+            href={hasLiveStream ? embedLiveViewUrl : url}
             target="_blank"
             rel="noreferrer"
-            title="Open site in new tab"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              color: "var(--ink)",
-              flexShrink: 0,
-            }}
+            title={hasLiveStream ? "Open live browser in new tab" : "Open site in new tab"}
+            className="site-url-open"
           >
-            OPEN <ExternalLink size={11} aria-hidden="true" />
+            Open <ExternalLink size={11} aria-hidden="true" />
           </a>
         </div>
 
@@ -154,50 +109,29 @@ export function LiveBrowserPane({
             <div className="browser-frame-wrap">
               <iframe
                 src={embedLiveViewUrl}
-                title={`Anchor Browser Live View — ${hostname}`}
+                title={`Live Browser — ${hostname}`}
                 sandbox="allow-same-origin allow-scripts"
                 allow="clipboard-read; clipboard-write"
               />
             </div>
-            <div
-              className="mono"
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                gap: 8,
-                flexWrap: "wrap",
-                fontSize: 10,
-                color: "var(--muted)",
-              }}
-            >
-              <span>
-                Anchor cloud video stream active · Proxy + CAPTCHA solver on · Auto-closes on verdict
-              </span>
-              {pageHeadline && (
-                <span style={{ color: "var(--emerald)" }}>
-                  Extracted: {pageHeadline.slice(0, 48)}
-                  {pageHeadline.length > 48 ? "…" : ""}
-                </span>
-              )}
+            <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
+              Interactive cloud browser active · Closes automatically when verdict lands
             </div>
           </div>
-        ) : status === "scouting" ? (
+        ) : status === "scouting" && !sitePreview ? (
           <div
             className="site-dossier-card"
             style={{
-              minHeight: 220,
+              minHeight: 140,
               alignItems: "center",
               justifyContent: "center",
-              padding: 24,
+              padding: 20,
               textAlign: "center",
             }}
           >
-            <Radio size={24} color="#FF3B30" aria-hidden="true" />
-            <div className="mono" style={{ fontSize: 12, color: "var(--ink)", marginTop: 10 }}>
-              Launching Anchor session &amp; extracting {hostname}…
-            </div>
-            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-              Proxy &amp; CAPTCHA solver enabled · Session recording off
+            <Radio size={20} color="#FF3B30" aria-hidden="true" />
+            <div className="mono" style={{ fontSize: 12, color: "var(--ink)", marginTop: 8 }}>
+              Inspecting {hostname}…
             </div>
           </div>
         ) : (
@@ -205,7 +139,7 @@ export function LiveBrowserPane({
             {sitePreview?.ogImage && !ogBroken && (
               <img
                 src={sitePreview.ogImage}
-                alt={`${hostname} social preview`}
+                alt={`${hostname} preview`}
                 className="site-dossier-og"
                 style={{ display: ogLoaded ? "block" : "none" }}
                 onLoad={() => setOgLoaded(true)}
@@ -254,9 +188,9 @@ export function LiveBrowserPane({
                     {sitePreview?.title || hostname}
                   </strong>
                 </span>
-                {typeof sitePreview?.latencyMs === "number" && (
-                  <span className="mono" style={{ fontSize: 10, color: "var(--emerald)", flexShrink: 0 }}>
-                    {sitePreview.latencyMs}ms
+                {hasLiveStream && (
+                  <span className="pill funded" style={{ padding: "1px 6px", fontSize: 9 }}>
+                    LIVE READY
                   </span>
                 )}
               </div>
@@ -279,51 +213,24 @@ export function LiveBrowserPane({
                 </ul>
               )}
 
-              <div
-                className="mono"
-                style={{
-                  fontSize: 10,
-                  color: "var(--dim)",
-                  paddingTop: 6,
-                  borderTop: "1px solid var(--border)",
-                }}
-              >
-                {sitePreview?.anchorStatus === "credits_required"
-                  ? "Live DOM dossier active · Add Anchor credits for interactive video stream"
-                  : status === "finished"
-                  ? "Anchor browser session closed after Final Verdict"
-                  : "Live DOM claim extraction verified"}
-              </div>
+              {typeof sitePreview?.latencyMs === "number" && (
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 10,
+                    color: "var(--dim)",
+                    paddingTop: 6,
+                    borderTop: "1px solid var(--border)",
+                  }}
+                >
+                  {status === "finished"
+                    ? `Site snapshot archived · ${sitePreview.latencyMs}ms`
+                    : `Live claims inspected · ${sitePreview.latencyMs}ms`}
+                </div>
+              )}
             </div>
           </div>
         )}
-
-        <div className="event-feed-wrap">
-          <div
-            className="mono"
-            style={{
-              fontSize: 10,
-              color: "var(--muted)",
-              marginBottom: 6,
-              letterSpacing: "0.06em",
-            }}
-          >
-            LIVE PARTNER TELEMETRY (CONVEX STREAM)
-          </div>
-          <div className="event-feed">
-            {events.map((ev) => (
-              <div key={ev._id} className="event-line">
-                <span className="event-partner">[{ev.partner}]</span>
-                <span style={{ color: "var(--ink)", minWidth: 0, wordBreak: "break-word" }}>
-                  {ev.message}
-                </span>
-              </div>
-            ))}
-            {events.length === 0 && (
-              <div className="event-line">Waiting for pipeline events…</div>
-            )}
-          </div>
-        </div>
       </div>
     </section>
   );

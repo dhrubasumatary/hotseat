@@ -46,6 +46,9 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
             generationConfig: {
               responseMimeType: "application/json",
               temperature: 0.65,
+              ...(model === "gemini-2.5-flash"
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
             },
           }),
           signal: AbortSignal.timeout(20000),

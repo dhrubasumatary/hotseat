@@ -41,5 +41,5 @@ Enabled live Anchor Browser video streaming by funding project credits and switc
 
 Configured WorkOS AuthKit redirect URIs and CORS origins, fixed `/callback` OAuth state preservation and auto-claim flow (`src/App.tsx`, `src/auth/AuthBridge.tsx`, `src/components/Arena.tsx`), and added server-side `claimArenaVerified` user resolution (`convex/arenas.ts`). Redeployed Convex production and Vercel, verified live Claim Badge flow on `https://hotseat-tan.vercel.app/arena/h3fbbr` (`FOUNDER: dhru`, `VERIFIED` mobile pill, `[workos]` telemetry event), and passed 11/11 expanded production evals including live Anchor `live_view_url`, automatic Round-3 Anchor session cleanup, and WorkOS founder badge persistence.
 
-### 2026-12-22 - initial release
+### 2026-12-22 - 169d193
 Fixed partial-timeout failure handling in `convex/partners/treg.ts` (`callTregEndpoint` now catches timeouts up to 22s cleanly per endpoint instead of aborting sibling search calls via `Promise.all`) after observing a 15s timeout during live voice interrogation testing, redeployed Convex production, verified privacy exclusions (`.gitignore`), and pushed the clean repository to `https://github.com/dhrubasumatary/hotseat`.

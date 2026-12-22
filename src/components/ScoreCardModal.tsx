@@ -126,26 +126,26 @@ export function ScoreCardModal({
     ctx.fillText(`${score}/100`, 64, 276);
 
     ctx.fillStyle = accent;
-    ctx.font = "bold 32px monospace";
-    ctx.fillText(`VERDICT: ${verdictLabel}`, 64, 332);
+    ctx.font = "bold 30px monospace";
+    ctx.fillText(`VERDICT: ${verdictLabel}`, 64, 330);
 
     ctx.fillStyle = "#8B92A0";
     ctx.font = "20px monospace";
-    ctx.fillText(`SCORE PATH: ${scoreTrajectory.join(" → ")}`, 460, 332);
+    ctx.fillText(`SCORE PATH: ${scoreTrajectory.join(" → ")}`, 64, 368);
 
     if (sharpestQuote) {
       ctx.fillStyle = "#D1D5DB";
       ctx.font = "24px sans-serif";
       const lines = wrapLines(ctx, `“${sharpestQuote}”`, 1060, 3);
       lines.forEach((line, idx) => {
-        ctx.fillText(line, 64, 405 + idx * 34);
+        ctx.fillText(line, 64, 424 + idx * 34);
       });
     }
 
     ctx.fillStyle = "#8B92A0";
     ctx.font = "19px monospace";
     ctx.fillText(
-      `AUDIENCE: ${fundVotes} FUND / ${passVotes} PASS  ·  CONTRADICTIONS: ${contradictionCount}${
+      `AUDIENCE: ${fundVotes} FUND · ${passVotes} PASS  ·  CAUGHT CLAIMS: ${contradictionCount}${
         ownerName ? `  ·  VERIFIED: ${ownerName}` : ""
       }`,
       64,
@@ -224,8 +224,8 @@ export function ScoreCardModal({
               <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
                 AUDIENCE VOTE
               </span>
-              <span className="mono" style={{ fontSize: 22, fontWeight: 700 }}>
-                {fundVotes}F / {passVotes}P
+              <span className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
+                {fundVotes} Fund · {passVotes} Pass
               </span>
             </div>
             <div className="receipt-item">
@@ -257,7 +257,7 @@ export function ScoreCardModal({
           {ownerName && (
             <div className="pill funded" style={{ alignSelf: "flex-start" }}>
               <ShieldCheck size={13} aria-hidden="true" />
-              FOUNDER VERIFIED VIA WORKOS: {ownerName}
+              VERIFIED FOUNDER: {ownerName}
             </div>
           )}
 

@@ -49,6 +49,7 @@ export function App() {
         key={route.slug}
         slug={route.slug}
         onNavigateHome={() => navigate("/")}
+        onOpenArena={(slug) => navigate(`/arena/${slug}`)}
       />
     );
   }

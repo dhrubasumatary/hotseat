@@ -84,11 +84,36 @@ async function verifyStandardWebhooks(
 
 function extractUrlFromText(text: string): string | null {
   const fullUrl = text.match(/https?:\/\/[^\s<>"')]+/i);
-  if (fullUrl) return fullUrl[0];
-  const domainOnly = text.match(
-    /\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|dev|ai|io|to|sh|co|app|org|net|xyz|tech)(?:\/[^\s<>"')]*)?)\b/i
+  if (fullUrl) {
+    try {
+      const parsed = new URL(fullUrl[0]);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to bare domain match
+    }
+  }
+  const blockedExts = new Set([
+    "js", "ts", "tsx", "jsx", "json", "md", "png", "jpg", "jpeg", "svg",
+    "pdf", "wav", "mp3", "css", "html", "txt", "gif", "webp", "zip",
+  ]);
+  const domainMatches = text.matchAll(
+    /\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.([a-z]{2,12})(?:\/[^\s<>"')]*)?)\b/gi
   );
-  if (domainOnly) return `https://${domainOnly[1]}`;
+  for (const match of domainMatches) {
+    const candidate = match[1];
+    const tld = match[2].toLowerCase();
+    if (blockedExts.has(tld)) continue;
+    try {
+      const parsed = new URL(`https://${candidate}`);
+      if (parsed.hostname.includes(".")) {
+        return parsed.toString();
+      }
+    } catch {
+      continue;
+    }
+  }
   return null;
 }
 
@@ -212,7 +237,7 @@ http.route({
       });
 
       const appBase = (
-        process.env.PUBLIC_APP_URL || "https://hotseat.vercel.app"
+        process.env.PUBLIC_APP_URL || "https://hotseat-tan.vercel.app"
       ).replace(/\/$/, "");
 
       return new Response(

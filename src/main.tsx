@@ -16,6 +16,7 @@ const sentryDsn = import.meta.env.VITE_SENTRY_DSN as string | undefined;
 if (sentryDsn) {
   Sentry.init({
     dsn: sentryDsn,
+    environment: import.meta.env.MODE,
     tracesSampleRate: 0.2,
   });
 }

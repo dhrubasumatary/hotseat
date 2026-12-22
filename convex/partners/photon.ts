@@ -18,7 +18,7 @@ export const sendPhotonReply = internalAction({
     const apiKey = process.env.PHOTON_API_KEY;
     const projectId = process.env.PHOTON_PROJECT_ID;
     const appBase = (
-      process.env.PUBLIC_APP_URL || "https://hotseat.vercel.app"
+      process.env.PUBLIC_APP_URL || "https://hotseat-tan.vercel.app"
     ).replace(/\/$/, "");
     const arenaUrl = `${appBase}/arena/${args.slug}`;
     const text = `HOTSEAT LIVE for ${args.hostname}\nDefend your pitch live: ${arenaUrl}`;

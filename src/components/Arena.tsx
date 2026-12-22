@@ -1,16 +1,23 @@
+import * as Sentry from "@sentry/react";
 import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeft,
   Award,
   Check,
+  CheckCircle2,
   Copy,
   Flame,
   Loader2,
+  RotateCcw,
+  Share2,
   ShieldCheck,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
+import { InspectorDrawer } from "./InspectorDrawer";
 import { LiveBrowserPane } from "./LiveBrowserPane";
 import { ReceiptsPanel } from "./ReceiptsPanel";
 import { ScoreCardModal } from "./ScoreCardModal";
@@ -19,29 +26,79 @@ import { VoiceDesk } from "./VoiceDesk";
 interface ArenaProps {
   slug: string;
   onNavigateHome: () => void;
+  onOpenArena: (slug: string) => void;
 }
 
-export function Arena({ slug, onNavigateHome }: ArenaProps) {
+function getClientKey(): string {
+  try {
+    return window.localStorage.getItem("hotseat_client_key") || "anon";
+  } catch {
+    return "anon";
+  }
+}
+
+export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const data = useQuery(api.arenas.getArenaBySlug, { slug });
   const castVote = useMutation(api.arenas.castVote);
+  const createArena = useMutation(api.arenas.createArena);
   const claimArenaVerified = useAction(api.arenas.claimArenaVerified);
   const auth = useOptionalAuth();
   const { isAuthenticated: convexAuthenticated } = useConvexAuth();
-  const autoClaimStartedRef = useRef(false);
 
   const [myVote, setMyVote] = useState<"fund" | "pass" | null>(null);
   const [copied, setCopied] = useState(false);
   const [showModal, setShowModal] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"stage" | "evidence" | "site">("stage");
   const [scoreAnim, setScoreAnim] = useState<"flash-up" | "flash-down" | "">("");
   const [claimMessage, setClaimMessage] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
 
   const prevScoreRef = useRef<number | null>(null);
   const prevStatusRef = useRef<string | null>(null);
+  const autoClaimStartedRef = useRef(false);
 
   const arena = data?.arena;
   const rounds = data?.rounds ?? [];
   const receipts = data?.receipts ?? [];
   const events = data?.events ?? [];
+
+  // Reset per-arena state cleanly when navigating between slugs
+  useEffect(() => {
+    prevScoreRef.current = null;
+    prevStatusRef.current = null;
+    autoClaimStartedRef.current = false;
+    setMyVote(null);
+    setShowModal(false);
+    setInspectorOpen(false);
+    setMobileTab("stage");
+    setClaimMessage(null);
+    setScoreAnim("");
+  }, [slug]);
+
+  // Dynamic document title
+  useEffect(() => {
+    if (!arena) return;
+    document.title = `HOTSEAT — ${arena.hostname}`;
+    return () => {
+      document.title = "HOTSEAT — Live AI VC Pitch Interrogation";
+    };
+  }, [arena?.hostname]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Track scouting elapsed time
+  useEffect(() => {
+    if (!arena || arena.status !== "scouting") {
+      setElapsedSec(0);
+      return;
+    }
+    const tick = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - arena.createdAt) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [arena?.status, arena?.createdAt]);
 
   useEffect(() => {
     if (!arena) return;
@@ -70,29 +127,41 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Ignore
+      // Ignore clipboard failures
     }
   };
 
   const handleCastVote = async (choice: "fund" | "pass") => {
     setMyVote(choice);
-    let clientKey = "anon";
     try {
-      clientKey = window.localStorage.getItem("hotseat_client_key") || "anon";
-    } catch {
-      // Ignore
+      await castVote({ slug, choice, clientKey: getClientKey() });
+    } catch (err) {
+      Sentry.captureException(err);
     }
+  };
+
+  const handleRetry = async () => {
+    if (!arena || retrying) return;
+    setRetrying(true);
     try {
-      await castVote({ slug, choice, clientKey });
-    } catch {
-      // Ignore transient cooldown or network errors
+      const res = await createArena({
+        url: arena.url,
+        clientKey: getClientKey(),
+      });
+      onOpenArena(res.slug);
+    } catch (err) {
+      Sentry.captureException(err);
+      setClaimMessage(
+        err instanceof Error ? err.message : "Could not restart arena."
+      );
+      setRetrying(false);
     }
   };
 
   const handleClaimBadge = async () => {
     setClaimMessage(null);
     if (!auth.configured) {
-      setClaimMessage("Configure VITE_WORKOS_CLIENT_ID to enable Founder Badge verification.");
+      setClaimMessage("Founder verification is not configured yet.");
       return;
     }
     if (!auth.isAuthenticated) {
@@ -103,6 +172,7 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
       const res = await claimArenaVerified({ slug });
       setClaimMessage(`Verified badge claimed as ${res.ownerName}.`);
     } catch (err) {
+      Sentry.captureException(err);
       setClaimMessage(
         err instanceof Error ? err.message : "Could not claim badge."
       );
@@ -122,6 +192,7 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
         setClaimMessage(`Verified badge claimed as ${res.ownerName}.`);
       })
       .catch((err) => {
+        Sentry.captureException(err);
         setClaimMessage(
           err instanceof Error ? err.message : "Could not claim badge."
         );
@@ -145,7 +216,7 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
             aria-hidden="true"
           />
           <p className="mono" style={{ fontSize: 13, color: "var(--muted)" }}>
-            Connecting to Convex arena stream {slug}…
+            Opening arena {slug}…
           </p>
         </div>
       </div>
@@ -172,17 +243,14 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
         <div style={{ padding: 48, textAlign: "center" }}>
           <h2 className="display">Arena {slug} not found</h2>
           <p style={{ color: "var(--muted)" }}>
-            Check the slug or launch a new startup into the Hotseat.
+            Check the link or drop a new startup URL into the Hotseat.
           </p>
         </div>
       </div>
     );
   }
 
-  const contradictionCount = rounds.filter((r) => Boolean(r.contradictionFlag)).length;
-  const lastGradedRound = [...rounds].reverse().find((r) => Boolean(r.judgeNote));
-
-  const scoreTrajectory: number[] = [50];
+  const scoreTrajectory = [50];
   let running = 50;
   for (const r of rounds) {
     if (typeof r.scoreDelta === "number") {
@@ -191,6 +259,23 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
     }
   }
 
+  const contradictionCount = rounds.filter((r) => Boolean(r.contradictionFlag)).length;
+  const sharpestQuote = [...rounds]
+    .filter((r) => r.judgeNote)
+    .sort((a, b) => Math.abs(b.scoreDelta ?? 0) - Math.abs(a.scoreDelta ?? 0))[0]?.judgeNote;
+
+  const marketCount = receipts.filter((r) => r.kind !== "memory").length;
+  const hasSiteStepDone = Boolean(arena.sitePreview);
+  const hasMarketStepDone = events.some(
+    (e) =>
+      e.partner === "treg" &&
+      (e.message.includes("returned") ||
+        e.message.includes("found") ||
+        e.message.includes("error"))
+  );
+
+  const verdictLabel = (arena.verdict || "cooked").replace(/_/g, " ").toUpperCase();
+
   return (
     <div className="arena-shell">
       <header className="studio-header">
@@ -198,8 +283,8 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
           <a
             href="/"
             className="btn"
-            style={{ padding: "5px 9px" }}
-            aria-label="Back to Arenas"
+            style={{ padding: "5px 10px" }}
+            aria-label="Back to arenas"
             onClick={(e) => {
               if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                 e.preventDefault();
@@ -208,10 +293,10 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
             }}
           >
             <ArrowLeft size={14} aria-hidden="true" />
-            <span className="hide-mobile">ARENAS</span>
+            <span className="hide-mobile">Arenas</span>
           </a>
           <div className="brand-mark">
-            <Flame size={16} color="#FF3B30" style={{ flexShrink: 0 }} aria-hidden="true" />
+            <Flame size={16} color="#FF3B30" aria-hidden="true" />
             <span className="hide-mobile" translate="no">
               HOTSEAT
             </span>
@@ -226,6 +311,8 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
             className={`pill ${
               arena.status === "finished" && arena.verdict
                 ? arena.verdict
+                : arena.status === "error"
+                ? "cooked"
                 : "live"
             }`}
           >
@@ -236,7 +323,7 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
               aria-hidden="true"
             />
             {arena.status === "scouting"
-              ? "SCOUTING"
+              ? "PREPARING"
               : arena.status === "live"
               ? "ON AIR"
               : arena.verdict
@@ -244,8 +331,17 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
               : arena.status}
           </span>
 
-          <button type="button" className="btn" onClick={handleCopyLink} aria-label="Copy shareable arena link">
-            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+          <button
+            type="button"
+            className="btn"
+            onClick={handleCopyLink}
+            aria-label="Copy shareable arena link"
+          >
+            {copied ? (
+              <Check size={13} aria-hidden="true" />
+            ) : (
+              <Copy size={13} aria-hidden="true" />
+            )}
             <span>{copied ? "Copied" : "Share"}</span>
           </button>
 
@@ -260,12 +356,22 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
               type="button"
               className="btn"
               onClick={handleClaimBadge}
-              title="Optional WorkOS AuthKit founder verification"
+              title="Verify your founder badge"
             >
               <Award size={13} color="#10B981" aria-hidden="true" />
               <span>{auth.isAuthenticated ? "Claim" : "Claim Badge"}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setInspectorOpen(true)}
+            aria-label="Open stack inspector drawer"
+          >
+            <Activity size={13} color="#8B92A0" aria-hidden="true" />
+            <span className="hide-mobile">Inspector</span>
+          </button>
         </div>
       </header>
 
@@ -287,15 +393,17 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
         </div>
 
         {claimMessage && (
-          <span aria-live="polite" className="mono" style={{ fontSize: 11, color: "var(--emerald)" }}>
+          <span
+            aria-live="polite"
+            className="mono"
+            style={{ fontSize: 11, color: "var(--emerald)" }}
+          >
             {claimMessage}
           </span>
         )}
 
         <div className={`score-gauge ${scoreAnim}`}>
-          <span style={{ fontSize: 11, color: "var(--muted)" }}>
-            SCORE
-          </span>
+          <span style={{ fontSize: 11, color: "var(--muted)" }}>SCORE</span>
           <span
             style={{
               fontSize: 17,
@@ -313,62 +421,310 @@ export function Arena({ slug, onNavigateHome }: ArenaProps) {
         </div>
       </div>
 
-      <main className="broadcast-grid">
-        <LiveBrowserPane
-          url={arena.url}
-          hostname={arena.hostname}
-          status={arena.status}
-          liveViewUrl={arena.liveViewUrl}
-          pageHeadline={arena.pageHeadline}
-          sitePreview={arena.sitePreview}
-          events={events}
-        />
+      {/* State-Specific Arena Views */}
+      {arena.status === "scouting" && (
+        <main className="centered-stage">
+          <div className="scouting-card">
+            <Loader2
+              size={28}
+              color="#FF3B30"
+              style={{ animation: "spin 1s linear infinite" }}
+              aria-hidden="true"
+            />
+            <h1 className="display" style={{ fontSize: 26, margin: "12px 0 6px" }}>
+              Setting up the Hotseat for {arena.hostname}
+            </h1>
+            <p style={{ color: "var(--muted)", fontSize: 14, margin: "0 0 22px" }}>
+              We inspect your live site, gather real criticism, and write Round 1 before putting you on air.
+            </p>
 
-        <VoiceDesk
-          slug={arena.slug}
-          hostname={arena.hostname}
-          status={arena.status}
-          score={arena.score}
-          verdict={arena.verdict}
-          currentRound={arena.currentRound}
-          rounds={rounds}
-          errorMessage={arena.errorMessage}
-          onOpenScoreCard={() => setShowModal(true)}
-        />
+            <div className="scouting-steps">
+              <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
+                {hasSiteStepDone ? (
+                  <CheckCircle2 size={16} color="#10B981" aria-hidden="true" />
+                ) : (
+                  <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
+                )}
+                <span>Reading live site</span>
+              </div>
+              <div
+                className={`scouting-step ${
+                  hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
+                }`}
+              >
+                {hasMarketStepDone ? (
+                  <CheckCircle2 size={16} color="#10B981" aria-hidden="true" />
+                ) : hasSiteStepDone ? (
+                  <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
+                ) : (
+                  <span className="step-dot" aria-hidden="true" />
+                )}
+                <span>Pulling criticism &amp; competitors</span>
+              </div>
+              <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
+                {hasMarketStepDone ? (
+                  <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
+                ) : (
+                  <span className="step-dot" aria-hidden="true" />
+                )}
+                <span>Writing Round 1 grill</span>
+              </div>
+            </div>
 
-        <ReceiptsPanel
+            {elapsedSec >= 20 && (
+              <div
+                className="mono"
+                style={{ fontSize: 11, color: "var(--muted)", marginTop: 16 }}
+              >
+                Still working ({elapsedSec}s elapsed) — larger sites take a few extra seconds.
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {arena.status === "error" && (
+        <main className="centered-stage">
+          <div className="scouting-card">
+            <AlertTriangle size={28} color="#FF3B30" aria-hidden="true" />
+            <h1 className="display" style={{ fontSize: 24, margin: "12px 0 8px" }}>
+              Couldn&apos;t finish preparing this round
+            </h1>
+            <p style={{ color: "var(--muted)", fontSize: 14, margin: "0 0 22px", lineHeight: 1.5 }}>
+              {arena.errorMessage || "Something interrupted the session before it could complete."}
+            </p>
+            <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleRetry}
+                disabled={retrying}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                {retrying ? "Restarting…" : "Try Again"}
+              </button>
+              <button type="button" className="btn" onClick={onNavigateHome}>
+                <ArrowLeft size={14} aria-hidden="true" />
+                Back to Arenas
+              </button>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {arena.status === "live" && (
+        <>
+          <div className="mobile-arena-tabs" role="tablist" aria-label="Arena views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "stage"}
+              className={`mobile-tab-btn ${mobileTab === "stage" ? "active" : ""}`}
+              onClick={() => setMobileTab("stage")}
+            >
+              Interrogation
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "evidence"}
+              className={`mobile-tab-btn ${mobileTab === "evidence" ? "active" : ""}`}
+              onClick={() => setMobileTab("evidence")}
+            >
+              Evidence ({marketCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "site"}
+              className={`mobile-tab-btn ${mobileTab === "site" ? "active" : ""}`}
+              onClick={() => setMobileTab("site")}
+            >
+              Live Site
+            </button>
+          </div>
+
+          <main className="broadcast-stage-grid">
+            <div className={`stage-col ${mobileTab !== "stage" ? "mobile-hidden" : ""}`}>
+              <VoiceDesk
+                key={arena.slug}
+                slug={arena.slug}
+                status={arena.status}
+                currentRound={arena.currentRound}
+                rounds={rounds}
+              />
+            </div>
+
+            <aside className="context-rail">
+              <div className={mobileTab !== "site" ? "mobile-hidden" : ""}>
+                <LiveBrowserPane
+                  url={arena.url}
+                  hostname={arena.hostname}
+                  status={arena.status}
+                  liveViewUrl={arena.liveViewUrl}
+                  pageHeadline={arena.pageHeadline}
+                  sitePreview={arena.sitePreview}
+                />
+              </div>
+
+              <div className={mobileTab !== "evidence" ? "mobile-hidden" : ""}>
+                <ReceiptsPanel
+                  status={arena.status}
+                  receipts={receipts}
+                  rounds={rounds}
+                  fundVotes={arena.fundVotes}
+                  passVotes={arena.passVotes}
+                  onCastVote={handleCastVote}
+                  myVote={myVote}
+                />
+              </div>
+            </aside>
+          </main>
+        </>
+      )}
+
+      {arena.status === "finished" && (
+        <main className="verdict-layout">
+          {/* Verdict-First Hero Banner */}
+          <section className={`verdict-hero ${arena.verdict || "cooked"}`}>
+            <div className="verdict-hero-left">
+              <span className={`pill ${arena.verdict || "cooked"}`} style={{ fontSize: 11 }}>
+                <Award size={12} aria-hidden="true" />
+                {verdictLabel}
+              </span>
+              <div className="verdict-score mono">{arena.score}/100</div>
+              <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                Score path: {scoreTrajectory.join(" → ")} · {arena.fundVotes} Fund ·{" "}
+                {arena.passVotes} Pass
+                {contradictionCount > 0 ? ` · ${contradictionCount} caught` : ""}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setShowModal(true)}
+              >
+                <Share2 size={14} aria-hidden="true" />
+                Share / Export PNG
+              </button>
+              <button type="button" className="btn" onClick={handleRetry} disabled={retrying}>
+                <RotateCcw size={14} aria-hidden="true" />
+                Run Again
+              </button>
+            </div>
+          </section>
+
+          <div className="broadcast-stage-grid" style={{ padding: 0 }}>
+            <section className="pane">
+              <div className="pane-header">
+                <span>FULL 3-ROUND INTERROGATION</span>
+                <span className="mono" style={{ fontSize: 10 }}>
+                  {rounds.length} ROUNDS
+                </span>
+              </div>
+              <div className="pane-body" style={{ gap: 12 }}>
+                {rounds.map((r) => (
+                  <div key={r._id} className="round-recap-card">
+                    <div className="round-recap-head">
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span className="mono" style={{ fontSize: 11, fontWeight: 700 }}>
+                          ROUND {r.roundNumber}
+                        </span>
+                        {r.targetWeakness && (
+                          <span className="pill amber" style={{ padding: "1px 7px", fontSize: 10 }}>
+                            {r.targetWeakness}
+                          </span>
+                        )}
+                      </div>
+                      {typeof r.scoreDelta === "number" && (
+                        <span
+                          className={`pill ${r.scoreDelta >= 0 ? "funded" : "cooked"}`}
+                          style={{ padding: "1px 7px", fontSize: 10 }}
+                        >
+                          {r.scoreDelta >= 0 ? `+${r.scoreDelta}` : r.scoreDelta} pts
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="display"
+                      style={{ fontSize: 18, fontWeight: 600, color: "#F7F8FA", lineHeight: 1.35 }}
+                    >
+                      “{r.vcQuestion}”
+                    </div>
+                    {r.founderTranscript && (
+                      <div style={{ fontSize: 13, color: "var(--ink)", lineHeight: 1.5 }}>
+                        <strong className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
+                          DEFENSE:{" "}
+                        </strong>
+                        {r.founderTranscript}
+                      </div>
+                    )}
+                    {r.judgeNote && (
+                      <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.5 }}>
+                        <strong className="mono" style={{ fontSize: 10, color: "var(--ink)" }}>
+                          NOTE:{" "}
+                        </strong>
+                        {r.judgeNote}
+                      </div>
+                    )}
+                    {r.contradictionFlag && (
+                      <div className="contradiction-banner">
+                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                        <span>{r.contradictionFlag}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <aside className="context-rail">
+              <LiveBrowserPane
+                url={arena.url}
+                hostname={arena.hostname}
+                status={arena.status}
+                liveViewUrl={arena.liveViewUrl}
+                pageHeadline={arena.pageHeadline}
+                sitePreview={arena.sitePreview}
+              />
+              <ReceiptsPanel
+                status={arena.status}
+                receipts={receipts}
+                rounds={rounds}
+                fundVotes={arena.fundVotes}
+                passVotes={arena.passVotes}
+                onCastVote={handleCastVote}
+                myVote={myVote}
+              />
+            </aside>
+          </div>
+        </main>
+      )}
+
+      {inspectorOpen && (
+        <InspectorDrawer
           slug={arena.slug}
           status={arena.status}
-          receipts={receipts}
-          rounds={rounds}
-          totalCostMicroUsd={arena.totalCostMicroUsd}
-          fundVotes={arena.fundVotes}
-          passVotes={arena.passVotes}
+          anchorSessionId={arena.anchorSessionId}
           hasLiveView={Boolean(arena.liveViewUrl)}
-          hasSitePreview={Boolean(arena.sitePreview)}
-          hasVoiceAudio={rounds.some((r) => Boolean(r.vcAudioUrl))}
-          onCastVote={handleCastVote}
-          myVote={myVote}
+          totalCostMicroUsd={arena.totalCostMicroUsd}
+          events={events}
+          rounds={rounds}
+          onClose={() => setInspectorOpen(false)}
         />
-      </main>
+      )}
 
       {showModal && arena.status === "finished" && (
         <ScoreCardModal
           slug={arena.slug}
           hostname={arena.hostname}
           score={arena.score}
-          verdict={
-            arena.verdict ??
-            (arena.score >= 70
-              ? "funded"
-              : arena.score >= 45
-              ? "on_the_fence"
-              : "cooked")
-          }
+          verdict={arena.verdict || "cooked"}
           fundVotes={arena.fundVotes}
           passVotes={arena.passVotes}
           scoreTrajectory={scoreTrajectory}
-          sharpestQuote={lastGradedRound?.judgeNote ?? rounds[0]?.vcQuestion}
+          sharpestQuote={sharpestQuote}
           contradictionCount={contradictionCount}
           ownerName={arena.ownerName}
           onClose={() => setShowModal(false)}

@@ -15,10 +15,19 @@ export async function storeFounderClaim(
   roundNumber: number,
   vcQuestion: string,
   transcript: string
-): Promise<{ ok: boolean; docId?: string; status?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  docId?: string;
+  status: "indexed" | "queued" | "failed";
+  error?: string;
+}> {
   const apiKey = process.env.SUPERMEMORY_API_KEY;
   if (!apiKey) {
-    return { ok: false, error: "SUPERMEMORY_API_KEY not configured" };
+    return {
+      ok: false,
+      status: "failed",
+      error: "SUPERMEMORY_API_KEY not configured",
+    };
   }
 
   const namespace = getNamespace(slug);
@@ -30,38 +39,57 @@ export async function storeFounderClaim(
     `Founder Defense Claim: ${transcript}`,
   ].join("\n");
 
-  const res = await fetch(`https://api.supermemory.ai/ns/${namespace}/document`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      content,
-      id: docId,
-      metadata: {
-        slug,
-        round: roundNumber,
-        role: "founder_defense",
+  let data: { id?: string; status?: string };
+  try {
+    const res = await fetch(`https://api.supermemory.ai/ns/${namespace}/document`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
       },
-      dreaming: "instant",
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
+      body: JSON.stringify({
+        content,
+        id: docId,
+        metadata: {
+          slug,
+          round: roundNumber,
+          role: "founder_defense",
+        },
+        dreaming: "instant",
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
 
-  if (!res.ok) {
-    const errText = await res.text();
+    if (!res.ok) {
+      const errText = await res.text();
+      return {
+        ok: false,
+        status: "failed",
+        error: `Supermemory write failed (${res.status}): ${errText.slice(0, 180)}`,
+      };
+    }
+
+    data = (await res.json()) as { id?: string; status?: string };
+  } catch (err) {
     return {
       ok: false,
-      error: `Supermemory write failed (${res.status}): ${errText.slice(0, 180)}`,
+      status: "failed",
+      error: `Supermemory write error: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     };
   }
 
-  const data = (await res.json()) as { id?: string; status?: string };
+  const DONE_STATES = new Set(["done", "indexed", "completed", "ready"]);
+  let finalStatus: "indexed" | "queued" | "failed" = DONE_STATES.has(
+    String(data.status ?? "").toLowerCase()
+  )
+    ? "indexed"
+    : "queued";
 
   // Briefly poll so Round 2 search immediately sees Round 1 memories if user submits quickly
-  if (roundNumber < 3 && data.id) {
-    const deadline = Date.now() + 3500;
+  if (roundNumber < 3 && data.id && finalStatus !== "indexed") {
+    const deadline = Date.now() + 4500;
     while (Date.now() < deadline) {
       try {
         const pollRes = await fetch(
@@ -70,12 +98,18 @@ export async function storeFounderClaim(
           )}`,
           {
             headers: { Authorization: `Bearer ${apiKey}` },
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(4000),
           }
         );
         if (pollRes.ok) {
           const doc = await pollRes.json();
-          if (doc?.system?.status === "done" || doc?.system?.status === "failed") {
+          const st = String(doc?.system?.status ?? doc?.status ?? "").toLowerCase();
+          if (DONE_STATES.has(st)) {
+            finalStatus = "indexed";
+            break;
+          }
+          if (st === "failed" || st === "error") {
+            finalStatus = "failed";
             break;
           }
         }
@@ -86,11 +120,71 @@ export async function storeFounderClaim(
     }
   }
 
-  return { ok: true, docId: data.id ?? docId, status: data.status ?? "queued" };
+  return { ok: finalStatus !== "failed", docId: data.id ?? docId, status: finalStatus };
+}
+
+async function runSupermemorySearch(
+  namespace: string,
+  apiKey: string,
+  queryText: string
+): Promise<{ ok: boolean; hits: SupermemoryHit[]; error?: string }> {
+  try {
+    const res = await fetch(`https://api.supermemory.ai/ns/${namespace}/search`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: queryText,
+        searchMode: "hybrid",
+        limit: 6,
+        threshold: 0.1,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return {
+        ok: false,
+        hits: [],
+        error: `Supermemory search failed (${res.status}): ${errText.slice(0, 180)}`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      results?: Array<{
+        id?: string;
+        memory?: string;
+        chunk?: string;
+        similarity?: number;
+      }>;
+    };
+
+    const hits: SupermemoryHit[] = (data.results ?? [])
+      .map((r) => ({
+        id: r.id ?? "mem",
+        text: (r.memory || r.chunk || "").trim(),
+        similarity: typeof r.similarity === "number" ? r.similarity : 0,
+      }))
+      .filter((r) => r.text.length > 0);
+
+    return { ok: true, hits };
+  } catch (err) {
+    return {
+      ok: false,
+      hits: [],
+      error: `Supermemory search error: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  }
 }
 
 export async function checkPriorClaims(
   slug: string,
+  vcQuestion: string,
   latestTranscript: string
 ): Promise<{ ok: boolean; hits: SupermemoryHit[]; error?: string }> {
   const apiKey = process.env.SUPERMEMORY_API_KEY;
@@ -99,46 +193,11 @@ export async function checkPriorClaims(
   }
 
   const namespace = getNamespace(slug);
-  const res = await fetch(`https://api.supermemory.ai/ns/${namespace}/search`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      query: latestTranscript,
-      searchMode: "hybrid",
-      limit: 6,
-      threshold: 0.2,
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    return {
-      ok: false,
-      hits: [],
-      error: `Supermemory search failed (${res.status}): ${errText.slice(0, 180)}`,
-    };
+  const queryText = `${vcQuestion}\n${latestTranscript}`.slice(0, 1200);
+  const first = await runSupermemorySearch(namespace, apiKey, queryText);
+  if (first.ok && first.hits.length === 0) {
+    await new Promise((r) => setTimeout(r, 1200));
+    return runSupermemorySearch(namespace, apiKey, queryText);
   }
-
-  const data = (await res.json()) as {
-    results?: Array<{
-      id?: string;
-      memory?: string;
-      chunk?: string;
-      similarity?: number;
-    }>;
-  };
-
-  const hits: SupermemoryHit[] = (data.results ?? [])
-    .map((r) => ({
-      id: r.id ?? "mem",
-      text: (r.memory || r.chunk || "").trim(),
-      similarity: typeof r.similarity === "number" ? r.similarity : 0,
-    }))
-    .filter((r) => r.text.length > 0);
-
-  return { ok: true, hits };
+  return first;
 }

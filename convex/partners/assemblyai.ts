@@ -101,7 +101,12 @@ export async function synthesizeVcVoice(
         return { error: lastError };
       }
 
+      const contentType = res.headers.get("content-type") ?? "";
       const audioBuffer = await res.arrayBuffer();
+      if (audioBuffer.byteLength <= 44 || !contentType.toLowerCase().includes("audio")) {
+        lastError = `Invalid audio response (bytes=${audioBuffer.byteLength}, content-type=${contentType || "none"})`;
+        continue;
+      }
       const blob = new Blob([audioBuffer], { type: "audio/wav" });
       const storageId = await ctx.storage.store(blob);
 

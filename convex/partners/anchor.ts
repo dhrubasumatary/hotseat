@@ -150,7 +150,7 @@ function extractPageSignals(
   };
 }
 
-async function createAnchorSession(url: string, apiKey: string): Promise<{
+export async function createAnchorSession(url: string, apiKey: string): Promise<{
   sessionId?: string;
   liveViewUrl?: string;
   anchorStatus: string;
@@ -207,14 +207,14 @@ async function createAnchorSession(url: string, apiKey: string): Promise<{
     if (res.status === 402) {
       return {
         anchorStatus: "credits_required",
-        note: "Anchor live stream paused (project credits at 0); using extracted site dossier.",
+        note: "Anchor live stream unavailable (project credits exhausted); site dossier active.",
       };
     }
 
     if (!res.ok) {
       return {
         anchorStatus: "unavailable",
-        note: `Anchor live stream unavailable (HTTP ${res.status}); using extracted site dossier.`,
+        note: `Anchor live stream unavailable (HTTP ${res.status}); site dossier active.`,
       };
     }
   }
@@ -222,7 +222,7 @@ async function createAnchorSession(url: string, apiKey: string): Promise<{
   if (!res.ok) {
     return {
       anchorStatus: "unavailable",
-      note: `Anchor live stream unavailable (HTTP ${res.status}); using extracted site dossier.`,
+      note: `Anchor live stream unavailable (HTTP ${res.status}); site dossier active.`,
     };
   }
 
@@ -238,9 +238,40 @@ async function createAnchorSession(url: string, apiKey: string): Promise<{
 
 async function fetchRenderedHtml(
   url: string,
-  apiKey: string
+  apiKey?: string
 ): Promise<{ html: string; via: string; latencyMs: number }> {
-  const started = Date.now();
+  // Fast path: direct HTTP fetch (5s timeout) so Round 1 launches in ~3-5s
+  const directStart = Date.now();
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; HotseatBot/2.0; +https://hotseat-tan.vercel.app)",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const hasUsefulBody =
+        html.length > 200 && /<title[^>]*>[\s\S]*?<\/title>/i.test(html);
+      if (hasUsefulBody) {
+        return {
+          html,
+          via: "fast HTTP fetch",
+          latencyMs: Date.now() - directStart,
+        };
+      }
+    }
+  } catch {
+    // Fall back to Anchor Web Unlocker
+  }
+
+  if (!apiKey) {
+    return { html: "", via: "none", latencyMs: Date.now() - directStart };
+  }
+
+  const unlockerStart = Date.now();
   try {
     const res = await fetch("https://api.anchorbrowser.io/v1/tools/fetch/webpage", {
       method: "POST",
@@ -252,7 +283,7 @@ async function fetchRenderedHtml(
         url,
         options: { return_partial_on_timeout: true },
       }),
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(12000),
     });
     if (res.ok) {
       const html = await res.text();
@@ -260,7 +291,7 @@ async function fetchRenderedHtml(
         return {
           html,
           via: "Anchor Web Unlocker",
-          latencyMs: Date.now() - started,
+          latencyMs: Date.now() - unlockerStart,
         };
       }
     }
@@ -268,43 +299,52 @@ async function fetchRenderedHtml(
     // Fallback below
   }
 
-  const directStart = Date.now();
-  try {
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; HotseatBot/1.0)",
-        Accept: "text/html,application/xhtml+xml",
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (res.ok) {
-      const html = await res.text();
-      return {
-        html,
-        via: "live HTTP extraction",
-        latencyMs: Date.now() - directStart,
-      };
-    }
-  } catch {
-    // Ignore
-  }
-
   return { html: "", via: "none", latencyMs: Date.now() - directStart };
 }
 
-export async function openAnchorSessionAndScrape(
+export function buildContextKeywords(
+  hostname: string,
+  sitePreview: SitePreviewData
+): string {
+  const stop = new Set([
+    "the", "and", "for", "with", "that", "this", "from", "your", "you", "are",
+    "our", "was", "has", "have", "all", "can", "who", "free", "start", "more",
+    "home", "welcome", "app", "web", "new", "best", "get", "now", "use", "into",
+    "about", "chat", "talk", "talks", "build", "make", "helps", "help",
+  ]);
+  const raw = [
+    sitePreview.title,
+    sitePreview.description ?? "",
+    ...sitePreview.subheadlines.slice(0, 2),
+  ].join(" ");
+  const brand = hostname.split(".")[0].toLowerCase();
+  const words = raw
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .split(/\s+/)
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => w.length >= 3 && w.length <= 24 && !stop.has(w) && w !== brand && /^[a-z0-9-]+$/i.test(w));
+  const unique: string[] = [];
+  for (const w of words) {
+    if (!unique.includes(w)) {
+      unique.push(w);
+      if (unique.length >= 4) break;
+    }
+  }
+  return unique.join(" ");
+}
+
+export async function scrapeTargetPage(
   url: string,
   hostname: string
-): Promise<AnchorScoutResult> {
+): Promise<{
+  pageHeadline: string;
+  pageSummary: string;
+  sitePreview: SitePreviewData;
+  contextKeywords: string;
+  logs: string[];
+}> {
   const apiKey = process.env.ANCHORBROWSER_API_KEY;
-  if (!apiKey) {
-    throw new Error("ANCHORBROWSER_API_KEY environment variable is not configured.");
-  }
-
-  const [sessionResult, pageResult] = await Promise.all([
-    createAnchorSession(url, apiKey),
-    fetchRenderedHtml(url, apiKey),
-  ]);
+  const pageResult = await fetchRenderedHtml(url, apiKey);
 
   const signals = pageResult.html
     ? extractPageSignals(
@@ -312,7 +352,7 @@ export async function openAnchorSessionAndScrape(
         url,
         hostname,
         pageResult.latencyMs,
-        sessionResult.anchorStatus
+        apiKey ? "scouting" : "dossier_only"
       )
     : {
         headline: hostname,
@@ -324,24 +364,50 @@ export async function openAnchorSessionAndScrape(
           )}&sz=64`,
           subheadlines: [],
           latencyMs: pageResult.latencyMs,
-          anchorStatus: sessionResult.anchorStatus,
+          anchorStatus: apiKey ? "scouting" : "dossier_only",
         },
       };
 
+  const contextKeywords = buildContextKeywords(hostname, signals.sitePreview);
   const logs = [
-    sessionResult.note,
     pageResult.via !== "none"
       ? `Extracted site claims via ${pageResult.via} (${pageResult.latencyMs}ms): "${signals.headline}".`
       : `Could not extract HTML body directly for ${hostname}.`,
   ];
 
   return {
-    sessionId: sessionResult.sessionId,
-    liveViewUrl: sessionResult.liveViewUrl,
     pageHeadline: signals.headline,
     pageSummary: signals.summary,
     sitePreview: signals.sitePreview,
+    contextKeywords,
     logs,
+  };
+}
+
+export async function openAnchorSessionAndScrape(
+  url: string,
+  hostname: string
+): Promise<AnchorScoutResult> {
+  const apiKey = process.env.ANCHORBROWSER_API_KEY;
+  if (!apiKey) {
+    throw new Error("ANCHORBROWSER_API_KEY environment variable is not configured.");
+  }
+
+  const [sessionResult, scraped] = await Promise.all([
+    createAnchorSession(url, apiKey),
+    scrapeTargetPage(url, hostname),
+  ]);
+
+  return {
+    sessionId: sessionResult.sessionId,
+    liveViewUrl: sessionResult.liveViewUrl,
+    pageHeadline: scraped.pageHeadline,
+    pageSummary: scraped.pageSummary,
+    sitePreview: {
+      ...scraped.sitePreview,
+      anchorStatus: sessionResult.anchorStatus,
+    },
+    logs: [sessionResult.note, ...scraped.logs],
   };
 }
 

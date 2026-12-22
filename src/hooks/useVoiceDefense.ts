@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/react";
 import { useAction } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
@@ -5,7 +6,8 @@ import { api } from "../../convex/_generated/api";
 const TARGET_SAMPLE_RATE = 16000;
 const SILENCE_TIMEOUT_MS = 20_000;
 const MAX_HOLD_MS = 45_000;
-const SILENCE_RMS_THRESHOLD = 0.008;
+const SILENCE_RMS_THRESHOLD = 0.018;
+const FLUSH_TIMEOUT_MS = 1350;
 
 function downsampleToInt16Pcm(
   input: Float32Array,
@@ -39,7 +41,6 @@ export interface UseVoiceDefenseReturn {
   isConnecting: boolean;
   isRecording: boolean;
   liveTranscript: string;
-  audioLevel: number;
   analyserNode: AnalyserNode | null;
   silenceSecondsLeft: number;
   error: string | null;
@@ -56,7 +57,6 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const [isConnecting, setIsConnecting] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
-  const [audioLevel, setAudioLevel] = useState(0);
   const [silenceSecondsLeft, setSilenceSecondsLeft] = useState(20);
   const [error, setError] = useState<string | null>(null);
   const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null);
@@ -65,6 +65,7 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const maxTimerRef = useRef<number | null>(null);
@@ -72,6 +73,10 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const turnsRef = useRef<Map<number, string>>(new Map());
   const latestTranscriptRef = useRef<string>("");
   const stoppingRef = useRef<boolean>(false);
+  const sessionGenRef = useRef<number>(0);
+  const isRecordingRef = useRef<boolean>(false);
+  const isConnectingRef = useRef<boolean>(false);
+  const terminateResolveRef = useRef<(() => void) | null>(null);
 
   const updateTranscriptFromTurns = useCallback(() => {
     const ordered = Array.from(turnsRef.current.entries())
@@ -97,6 +102,10 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
       processorRef.current.onaudioprocess = null;
       processorRef.current = null;
     }
+    if (silentGainRef.current) {
+      silentGainRef.current.disconnect();
+      silentGainRef.current = null;
+    }
     if (sourceRef.current) {
       sourceRef.current.disconnect();
       sourceRef.current = null;
@@ -111,16 +120,18 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
       void audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
+    isRecordingRef.current = false;
+    isConnectingRef.current = false;
     setAnalyserNode(null);
-    setAudioLevel(0);
     setIsRecording(false);
     setIsConnecting(false);
   }, []);
 
-  const closeSocketNow = useCallback(() => {
-    const ws = wsRef.current;
-    wsRef.current = null;
+  const closeSocketHandle = useCallback((ws: WebSocket | null) => {
     if (!ws) return;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
     if (ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(JSON.stringify({ type: "Terminate" }));
@@ -137,45 +148,55 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   }, []);
 
   const stop = useCallback(async (): Promise<string> => {
-    if (stoppingRef.current) {
-      return latestTranscriptRef.current;
-    }
-    stoppingRef.current = true;
+    sessionGenRef.current += 1;
+    const ws = wsRef.current;
+    wsRef.current = null;
     teardownMediaAndTimers();
 
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (!ws) {
+      return latestTranscriptRef.current;
+    }
+
+    if (ws.readyState === WebSocket.OPEN) {
+      stoppingRef.current = true;
       try {
         ws.send(JSON.stringify({ type: "Terminate" }));
       } catch {
         // Ignore
       }
-      // Give AssemblyAI up to 550ms to flush the last finalized turn, then force-close
+      // Wait up to FLUSH_TIMEOUT_MS for final Turn + Termination or close
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
           if (done) return;
           done = true;
+          window.clearTimeout(timer);
+          if (terminateResolveRef.current === finish) {
+            terminateResolveRef.current = null;
+          }
           resolve();
         };
-        const timer = window.setTimeout(finish, 550);
+        terminateResolveRef.current = finish;
+        const timer = window.setTimeout(finish, FLUSH_TIMEOUT_MS);
         const origOnClose = ws.onclose;
         ws.onclose = (ev) => {
-          window.clearTimeout(timer);
           if (origOnClose) origOnClose.call(ws, ev);
           finish();
         };
       });
+      stoppingRef.current = false;
     }
 
-    closeSocketNow();
-    stoppingRef.current = false;
+    closeSocketHandle(ws);
     return latestTranscriptRef.current;
-  }, [closeSocketNow, teardownMediaAndTimers]);
+  }, [closeSocketHandle, teardownMediaAndTimers]);
 
   const start = useCallback(async () => {
-    if (isConnecting || isRecording) return;
+    if (isConnectingRef.current || isRecordingRef.current) return;
+
+    const gen = ++sessionGenRef.current;
     setError(null);
+    isConnectingRef.current = true;
     setIsConnecting(true);
     stoppingRef.current = false;
     turnsRef.current.clear();
@@ -183,6 +204,47 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
     setLiveTranscript("");
     setSilenceSecondsLeft(20);
     lastActivityRef.current = Date.now();
+
+    // Instantiate & resume AudioContext synchronously inside user gesture (iOS Safari)
+    let audioCtx: AudioContext | null = null;
+    try {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      audioCtx = new AudioCtxCtor();
+      audioCtxRef.current = audioCtx;
+      void audioCtx.resume().catch(() => {});
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Audio playback is unavailable.";
+      setError(msg);
+      Sentry.captureException(err);
+      teardownMediaAndTimers();
+      return;
+    }
+
+    let localStream: MediaStream | null = null;
+    let localWs: WebSocket | null = null;
+
+    const abortIfStale = () => {
+      if (gen === sessionGenRef.current) return false;
+      if (localStream) {
+        for (const t of localStream.getTracks()) t.stop();
+        localStream = null;
+      }
+      if (localWs) {
+        closeSocketHandle(localWs);
+        localWs = null;
+      }
+      if (audioCtx && audioCtx.state !== "closed") {
+        void audioCtx.close().catch(() => {});
+      }
+      if (audioCtxRef.current === audioCtx) {
+        audioCtxRef.current = null;
+      }
+      return true;
+    };
 
     try {
       const [tokenPayload, mediaStream] = await Promise.all([
@@ -197,11 +259,13 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
         }),
       ]);
 
+      localStream = mediaStream;
+      if (abortIfStale()) return;
+
       streamRef.current = mediaStream;
-      const audioCtx = new AudioContext();
-      audioCtxRef.current = audioCtx;
       if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
+        await audioCtx.resume().catch(() => {});
+        if (abortIfStale()) return;
       }
 
       const source = audioCtx.createMediaStreamSource(mediaStream);
@@ -221,11 +285,12 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
 
       const ws = new WebSocket(`${tokenPayload.wsUrl}?${params.toString()}`);
       ws.binaryType = "arraybuffer";
+      localWs = ws;
       wsRef.current = ws;
 
       await new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => {
-          reject(new Error("AssemblyAI streaming WebSocket timed out connecting."));
+          reject(new Error("Voice connection timed out. Please try again."));
         }, 10000);
 
         ws.onopen = () => {
@@ -235,9 +300,35 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
 
         ws.onerror = () => {
           window.clearTimeout(timeout);
-          reject(new Error("AssemblyAI streaming WebSocket connection failed."));
+          reject(new Error("Voice connection failed. Check your mic or network."));
+        };
+
+        ws.onclose = (ev) => {
+          window.clearTimeout(timeout);
+          if (gen === sessionGenRef.current) {
+            reject(
+              new Error(
+                ev.code && ev.code !== 1000 && ev.code !== 1005
+                  ? `Voice stream closed unexpectedly (code ${ev.code}).`
+                  : "Voice stream closed before connecting."
+              )
+            );
+          } else {
+            resolve();
+          }
         };
       });
+
+      if (abortIfStale()) return;
+
+      // Reassign error & close handlers for mid-session disconnects
+      ws.onerror = () => {
+        if (wsRef.current === ws && !stoppingRef.current) {
+          const msg = "Lost connection to live voice transcription.";
+          setError(msg);
+          Sentry.captureException(new Error(msg));
+        }
+      };
 
       ws.onmessage = (event) => {
         try {
@@ -252,48 +343,69 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
                 lastActivityRef.current = Date.now();
               }
             }
+          } else if (msg.type === "SpeechStarted") {
+            lastActivityRef.current = Date.now();
+          } else if (msg.type === "Termination") {
+            terminateResolveRef.current?.();
           } else if (msg.type === "Error" || msg.error) {
-            setError(String(msg.error || msg.message || "Streaming error"));
+            const errMsg = String(msg.error || msg.message || "Voice error");
+            setError(errMsg);
+            Sentry.captureException(new Error(errMsg));
           }
         } catch {
           // Ignore malformed non-JSON control frames
         }
       };
 
-      ws.onclose = () => {
-        if (!stoppingRef.current) {
+      ws.onclose = (ev) => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (terminateResolveRef.current) {
+          terminateResolveRef.current();
+        }
+        if (!stoppingRef.current && gen === sessionGenRef.current) {
+          if (ev.code !== 1000 && ev.code !== 1005) {
+            setError(`Voice stream interrupted (code ${ev.code}).`);
+          }
           teardownMediaAndTimers();
         }
       };
 
-      // Stream PCM audio chunks (~85ms at 48kHz = 4096 samples)
+      // Stream PCM audio chunks (~85ms at 48kHz = 4096 samples) via zero-gain node
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
       processorRef.current = processor;
+      silentGainRef.current = silentGain;
 
       processor.onaudioprocess = (ev) => {
+        if (gen !== sessionGenRef.current) return;
         const input = ev.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) {
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / input.length);
-        setAudioLevel(Math.min(1, rms * 6));
         if (rms > SILENCE_RMS_THRESHOLD) {
           lastActivityRef.current = Date.now();
         }
         if (ws.readyState === WebSocket.OPEN) {
-          const pcmBuffer = downsampleToInt16Pcm(input, audioCtx.sampleRate);
+          const pcmBuffer = downsampleToInt16Pcm(input, audioCtx!.sampleRate);
           ws.send(pcmBuffer);
         }
       };
 
       source.connect(processor);
-      processor.connect(audioCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
 
+      isConnectingRef.current = false;
+      isRecordingRef.current = true;
       setIsConnecting(false);
       setIsRecording(true);
 
-      // Rule 3 Guard: auto-close WebSocket after 20s of silence
+      // Strict cost guard: auto-close socket after 20s of silence
       silenceTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - lastActivityRef.current;
         const left = Math.max(0, Math.ceil((SILENCE_TIMEOUT_MS - elapsed) / 1000));
@@ -307,17 +419,25 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
         void stop();
       }, MAX_HOLD_MS);
     } catch (err) {
+      if (abortIfStale()) return;
       const msg =
-        err instanceof Error ? err.message : "Could not start voice stream.";
+        err instanceof Error ? err.message : "Could not start voice recording.";
       setError(msg);
+      Sentry.captureException(err);
+      if (localStream) {
+        for (const t of localStream.getTracks()) t.stop();
+      }
+      if (localWs) {
+        closeSocketHandle(localWs);
+      }
+      if (wsRef.current === localWs) {
+        wsRef.current = null;
+      }
       teardownMediaAndTimers();
-      closeSocketNow();
     }
   }, [
-    closeSocketNow,
+    closeSocketHandle,
     createStreamingToken,
-    isConnecting,
-    isRecording,
     stop,
     teardownMediaAndTimers,
     updateTranscriptFromTurns,
@@ -330,19 +450,21 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
     setError(null);
   }, []);
 
-  // Strict cleanup on component unmount so WebSocket never lingers open
+  // Strict cleanup on component unmount so mic & WebSocket never linger open
   useEffect(() => {
     return () => {
+      sessionGenRef.current += 1;
+      const ws = wsRef.current;
+      wsRef.current = null;
       teardownMediaAndTimers();
-      closeSocketNow();
+      closeSocketHandle(ws);
     };
-  }, [closeSocketNow, teardownMediaAndTimers]);
+  }, [closeSocketHandle, teardownMediaAndTimers]);
 
   return {
     isConnecting,
     isRecording,
     liveTranscript,
-    audioLevel,
     analyserNode,
     silenceSecondsLeft,
     error,

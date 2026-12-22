@@ -57,7 +57,7 @@ async function callTregEndpoint(
         "X-Treg-Meta": `app=hotseat,arena=${slug.replace(/[^a-zA-Z0-9._:-]/g, "")}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(22000),
+      signal: AbortSignal.timeout(9000),
     });
     rawText = await res.text();
   } catch (err) {
@@ -118,6 +118,10 @@ function extractRows(data: any): RawSearchRow[] {
     data?.output?.posts,
     data?.output?.items,
     data?.output?.organic_results,
+    data?.output?.data,
+    data?.data?.results,
+    data?.data?.items,
+    data?.organic_results,
     data?.raw?.organic_results,
     data?.raw?.results,
     data?.raw?.posts,
@@ -143,7 +147,9 @@ function cleanSnippet(text: string | undefined, fallback: string): string {
 
 export async function scoutTargetReceipts(
   hostname: string,
-  slug: string
+  slug: string,
+  contextKeywords?: string,
+  runTier2Fallback = true
 ): Promise<TregScoutResult> {
   const token = process.env.TREG_TOKEN;
   if (!token) {
@@ -156,18 +162,20 @@ export async function scoutTargetReceipts(
   const receipts: TregReceiptItem[] = [];
   let totalCostMicroUsd = 0;
 
-  // Fan out 2 parallel calls: Reddit community receipts + Google competitor/complaint SERP
-  const redditQuery = hostname;
+  // Fan out 2 parallel calls: Reddit searched by brand + grouped Google competitor/review SERP
   const [redditRes, competitorRes] = await Promise.all([
     callTregEndpoint(
       "treg.reddit.search.posts",
-      { q: redditQuery, sort: "relevance" },
+      { q: brand, sort: "relevance" },
       slug,
       token
     ),
     callTregEndpoint(
       "treg.google.serp.organic",
-      { q: `"${hostname}" OR "${brand}" alternatives OR review OR pricing`, limit: 6 },
+      {
+        q: `("${hostname}" OR "${brand}") (review OR pricing OR alternatives OR competitor)`,
+        limit: 6,
+      },
       slug,
       token
     ),
@@ -287,6 +295,83 @@ export async function scoutTargetReceipts(
     logs.push(
       `Competitor SERP returned ${competitorRes.status}: ${competitorRes.errorText}`
     );
+  }
+
+  // Tier-2 Category Fallback: ensure small/new domains still get real market & Reddit context
+  const cleanKeywords = (contextKeywords || "").trim();
+  if (runTier2Fallback && receipts.length < 2 && cleanKeywords) {
+    const [catSerp, catReddit] = await Promise.all([
+      callTregEndpoint(
+        "treg.google.serp.organic",
+        { q: `${cleanKeywords} competitors pricing alternatives`, limit: 5 },
+        slug,
+        token
+      ),
+      callTregEndpoint(
+        "treg.google.serp.organic",
+        { q: `site:reddit.com ${cleanKeywords}`, limit: 4 },
+        slug,
+        token
+      ),
+    ]);
+    totalCostMicroUsd += catSerp.costMicroUsd + catReddit.costMicroUsd;
+
+    if (catSerp.ok) {
+      const rows = extractRows(catSerp.data).slice(0, 4);
+      logs.push(
+        `Tier-2 category SERP (${cleanKeywords}) returned ${rows.length} hits ($${(
+          catSerp.costMicroUsd / 1_000_000
+        ).toFixed(5)}).`
+      );
+      const perRowCost =
+        rows.length > 0 ? Math.round(catSerp.costMicroUsd / rows.length) : 0;
+      for (const row of rows) {
+        const title = cleanSnippet(row.title || row.name, `${cleanKeywords} competitor`);
+        const snippet = cleanSnippet(
+          row.snippet || row.description || row.text,
+          `Category landscape result for ${cleanKeywords}`
+        );
+        const isPricing = /pricing|cost|expensive|free tier|plan/i.test(
+          `${title} ${snippet}`
+        );
+        receipts.push({
+          kind: isPricing ? "pricing" : "competitor",
+          title,
+          snippet,
+          sourceUrl: row.url || row.link,
+          costMicroUsd: perRowCost,
+          callId: catSerp.callId,
+        });
+      }
+    } else {
+      logs.push(`Tier-2 category SERP ${catSerp.status}: ${catSerp.errorText}`);
+    }
+
+    if (catReddit.ok) {
+      const rows = extractRows(catReddit.data).slice(0, 3);
+      logs.push(
+        `Tier-2 category Reddit (${cleanKeywords}) returned ${rows.length} threads ($${(
+          catReddit.costMicroUsd / 1_000_000
+        ).toFixed(5)}).`
+      );
+      const perRowCost =
+        rows.length > 0 ? Math.round(catReddit.costMicroUsd / rows.length) : 0;
+      for (const row of rows) {
+        receipts.push({
+          kind: "reddit",
+          title: cleanSnippet(row.title, `Reddit discussion: ${cleanKeywords}`),
+          snippet: cleanSnippet(
+            row.snippet || row.description,
+            `Category community thread on ${cleanKeywords}`
+          ),
+          sourceUrl: row.url || row.link,
+          costMicroUsd: perRowCost,
+          callId: catReddit.callId,
+        });
+      }
+    } else {
+      logs.push(`Tier-2 category Reddit ${catReddit.status}: ${catReddit.errorText}`);
+    }
   }
 
   return { receipts, totalCostMicroUsd, logs };

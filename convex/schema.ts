@@ -59,6 +59,9 @@ export default defineSchema({
     judgeNote: v.optional(v.string()),
     contradictionFlag: v.optional(v.string()),
     targetWeakness: v.optional(v.string()),
+    supermemoryStatus: v.optional(
+      v.union(v.literal("indexed"), v.literal("queued"), v.literal("failed"))
+    ),
     createdAt: v.number(),
   }).index("by_arena", ["arenaId", "roundNumber"]),
 

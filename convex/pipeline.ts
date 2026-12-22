@@ -5,8 +5,9 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import {
+  createAnchorSession,
   deleteAnchorSession,
-  openAnchorSessionAndScrape,
+  scrapeTargetPage,
 } from "./partners/anchor";
 import { synthesizeVcVoice } from "./partners/assemblyai";
 import {
@@ -18,119 +19,208 @@ import { scoutTargetReceipts } from "./partners/treg";
 
 const ANCHOR_MAX_HOLD_MS = 8 * 60 * 1000;
 
-export const scoutAndOpenArena = internalAction({
-  args: { arenaId: v.id("arenas") },
+export const startAnchorLiveSession = internalAction({
+  args: {
+    arenaId: v.id("arenas"),
+    url: v.string(),
+    hostname: v.string(),
+  },
   handler: async (ctx, args) => {
-    const bundle = await ctx.runQuery(internal.arenas.getArenaBundleInternal, {
-      arenaId: args.arenaId,
-    });
-    if (!bundle) return;
-    const { arena } = bundle;
-
-    await ctx.runMutation(internal.arenas.recordEvent, {
-      arenaId: arena._id,
-      partner: "anchor",
-      message: `Launching stealth headful browser session & extracting ${arena.hostname}...`,
-    });
-    await ctx.runMutation(internal.arenas.recordEvent, {
-      arenaId: arena._id,
-      partner: "treg",
-      message: `Querying live Reddit threads & competitor SERP via X-Treg-Token...`,
-    });
-
-    const [anchorSettled, tregSettled] = await Promise.allSettled([
-      openAnchorSessionAndScrape(arena.url, arena.hostname),
-      scoutTargetReceipts(arena.hostname, arena.slug),
-    ]);
-
-    let sessionId: string | undefined;
-    let liveViewUrl: string | undefined;
-    let pageHeadline = arena.hostname;
-    let pageSummary = `Target URL: ${arena.url}`;
-    let sitePreview:
-      | {
-          title: string;
-          description?: string;
-          ogImage?: string;
-          faviconUrl?: string;
-          subheadlines: string[];
-          latencyMs?: number;
-          anchorStatus?: string;
-        }
-      | undefined;
-
-    if (anchorSettled.status === "fulfilled") {
-      const a = anchorSettled.value;
-      sessionId = a.sessionId;
-      liveViewUrl = a.liveViewUrl;
-      pageHeadline = a.pageHeadline;
-      pageSummary = a.pageSummary;
-      sitePreview = a.sitePreview;
-      for (const line of a.logs) {
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "anchor",
-          message: line,
-        });
-      }
-      if (sessionId) {
-        await ctx.scheduler.runAfter(
-          ANCHOR_MAX_HOLD_MS,
-          internal.pipeline.cleanupAnchorSession,
-          { arenaId: arena._id, sessionId }
-        );
-      }
-    } else {
+    const apiKey = process.env.ANCHORBROWSER_API_KEY;
+    if (!apiKey) {
+      await ctx.runMutation(internal.arenas.attachAnchorSession, {
+        arenaId: args.arenaId,
+        anchorStatus: "dossier_only",
+      });
       await ctx.runMutation(internal.arenas.recordEvent, {
-        arenaId: arena._id,
+        arenaId: args.arenaId,
         partner: "anchor",
-        message: `Anchor Browser error: ${
-          anchorSettled.reason instanceof Error
-            ? anchorSettled.reason.message
-            : String(anchorSettled.reason)
-        }`,
+        message: "Anchor live browser key not configured; using extracted site dossier.",
       });
-    }
-
-    let receiptsForLlm: Array<{
-      kind: "reddit" | "competitor" | "pricing";
-      title: string;
-      snippet: string;
-      sourceUrl?: string;
-      costMicroUsd: number;
-      callId?: string;
-    }> = [];
-
-    if (tregSettled.status === "fulfilled") {
-      const t = tregSettled.value;
-      receiptsForLlm = t.receipts;
-      for (const line of t.logs) {
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "treg",
-          message: line,
-        });
-      }
-      if (t.receipts.length > 0 || t.totalCostMicroUsd > 0) {
-        await ctx.runMutation(internal.arenas.addReceiptsAndCost, {
-          arenaId: arena._id,
-          costMicroUsd: t.totalCostMicroUsd,
-          receipts: t.receipts,
-        });
-      }
-    } else {
-      await ctx.runMutation(internal.arenas.recordEvent, {
-        arenaId: arena._id,
-        partner: "treg",
-        message: `Treg scout error: ${
-          tregSettled.reason instanceof Error
-            ? tregSettled.reason.message
-            : String(tregSettled.reason)
-        }`,
-      });
+      return;
     }
 
     try {
+      const sessionResult = await createAnchorSession(args.url, apiKey);
+      const attached = await ctx.runMutation(internal.arenas.attachAnchorSession, {
+        arenaId: args.arenaId,
+        sessionId: sessionResult.sessionId,
+        liveViewUrl: sessionResult.liveViewUrl,
+        anchorStatus: sessionResult.anchorStatus,
+      });
+      await ctx.runMutation(internal.arenas.recordEvent, {
+        arenaId: args.arenaId,
+        partner: "anchor",
+        message: sessionResult.note,
+      });
+
+      if (sessionResult.sessionId) {
+        if (attached.shouldCloseImmediately) {
+          await deleteAnchorSession(sessionResult.sessionId);
+          return;
+        }
+        await ctx.scheduler.runAfter(
+          ANCHOR_MAX_HOLD_MS,
+          internal.pipeline.cleanupAnchorSession,
+          { arenaId: args.arenaId, sessionId: sessionResult.sessionId }
+        );
+      }
+    } catch (err) {
+      await ctx.runMutation(internal.arenas.attachAnchorSession, {
+        arenaId: args.arenaId,
+        anchorStatus: "unavailable",
+      });
+      await ctx.runMutation(internal.arenas.recordEvent, {
+        arenaId: args.arenaId,
+        partner: "anchor",
+        message: `Anchor live session error: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    }
+  },
+});
+
+export const scoutAndOpenArena = internalAction({
+  args: { arenaId: v.id("arenas") },
+  handler: async (ctx, args) => {
+    try {
+      const bundle = await ctx.runQuery(internal.arenas.getArenaBundleInternal, {
+        arenaId: args.arenaId,
+      });
+      if (!bundle) return;
+      const { arena } = bundle;
+
+      // Decouple slow headful Anchor browser startup into its own async action
+      await ctx.scheduler.runAfter(0, internal.pipeline.startAnchorLiveSession, {
+        arenaId: arena._id,
+        url: arena.url,
+        hostname: arena.hostname,
+      });
+
+      await ctx.runMutation(internal.arenas.recordEvent, {
+        arenaId: arena._id,
+        partner: "anchor",
+        message: `Extracting ${arena.hostname} (fast HTTP → Anchor Web Unlocker fallback) & spawning live browser...`,
+      });
+      await ctx.runMutation(internal.arenas.recordEvent, {
+        arenaId: arena._id,
+        partner: "treg",
+        message: `Querying Reddit & competitor SERP via X-Treg-Token...`,
+      });
+
+      // Parallel fast scrape (<=5s HTTP) + Tier-1 Treg search (~3.5s) to cut startup latency
+      const [scrapedSettled, tregSettled] = await Promise.allSettled([
+        scrapeTargetPage(arena.url, arena.hostname),
+        scoutTargetReceipts(arena.hostname, arena.slug, undefined, false),
+      ]);
+
+      let pageHeadline = arena.hostname;
+      let pageSummary = `Target URL: ${arena.url}`;
+      let contextKeywords = "";
+      let sitePreview:
+        | {
+            title: string;
+            description?: string;
+            ogImage?: string;
+            faviconUrl?: string;
+            subheadlines: string[];
+            latencyMs?: number;
+            anchorStatus?: string;
+          }
+        | undefined;
+
+      if (scrapedSettled.status === "fulfilled") {
+        const scraped = scrapedSettled.value;
+        pageHeadline = scraped.pageHeadline;
+        pageSummary = scraped.pageSummary;
+        sitePreview = scraped.sitePreview;
+        contextKeywords = scraped.contextKeywords;
+        for (const line of scraped.logs) {
+          await ctx.runMutation(internal.arenas.recordEvent, {
+            arenaId: arena._id,
+            partner: "anchor",
+            message: line,
+          });
+        }
+      } else {
+        await ctx.runMutation(internal.arenas.recordEvent, {
+          arenaId: arena._id,
+          partner: "anchor",
+          message: `Page scrape error: ${
+            scrapedSettled.reason instanceof Error
+              ? scrapedSettled.reason.message
+              : String(scrapedSettled.reason)
+          }`,
+        });
+      }
+
+      let receiptsForLlm: Array<{
+        kind: "reddit" | "competitor" | "pricing";
+        title: string;
+        snippet: string;
+        sourceUrl?: string;
+        costMicroUsd: number;
+        callId?: string;
+      }> = [];
+      let totalTregCost = 0;
+
+      if (tregSettled.status === "fulfilled") {
+        const t = tregSettled.value;
+        receiptsForLlm = t.receipts;
+        totalTregCost = t.totalCostMicroUsd;
+        for (const line of t.logs) {
+          await ctx.runMutation(internal.arenas.recordEvent, {
+            arenaId: arena._id,
+            partner: "treg",
+            message: line,
+          });
+        }
+      } else {
+        await ctx.runMutation(internal.arenas.recordEvent, {
+          arenaId: arena._id,
+          partner: "treg",
+          message: `Treg scout error: ${
+            tregSettled.reason instanceof Error
+              ? tregSettled.reason.message
+              : String(tregSettled.reason)
+          }`,
+        });
+      }
+
+      // Run Tier-2 category fallback only when Tier-1 found < 2 receipts
+      if (receiptsForLlm.length < 2 && contextKeywords) {
+        try {
+          const fallback = await scoutTargetReceipts(
+            arena.hostname,
+            arena.slug,
+            contextKeywords,
+            true
+          );
+          if (fallback.receipts.length > 0) {
+            receiptsForLlm = [...receiptsForLlm, ...fallback.receipts];
+            totalTregCost += fallback.totalCostMicroUsd;
+          }
+          for (const line of fallback.logs) {
+            await ctx.runMutation(internal.arenas.recordEvent, {
+              arenaId: arena._id,
+              partner: "treg",
+              message: line,
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (receiptsForLlm.length > 0 || totalTregCost > 0) {
+        await ctx.runMutation(internal.arenas.addReceiptsAndCost, {
+          arenaId: arena._id,
+          costMicroUsd: totalTregCost,
+          receipts: receiptsForLlm,
+        });
+      }
+
       await ctx.runMutation(internal.arenas.recordEvent, {
         arenaId: arena._id,
         partner: "gemini",
@@ -145,10 +235,23 @@ export const scoutAndOpenArena = internalAction({
         receipts: receiptsForLlm,
       });
 
-      let vcAudioStorageId: Id<"_storage"> | undefined;
+      // Open Round 1 immediately so the founder reads the VC grill while TTS-1.1 finishes
+      await ctx.runMutation(internal.arenas.openArenaWithRoundOne, {
+        arenaId: arena._id,
+        pageHeadline,
+        pageSummary,
+        sitePreview,
+        vcQuestion: grill.vcQuestion,
+        targetWeakness: grill.targetWeakness,
+      });
+
       const ttsResult = await synthesizeVcVoice(ctx, grill.vcQuestion);
       if (ttsResult.storageId) {
-        vcAudioStorageId = ttsResult.storageId;
+        await ctx.runMutation(internal.arenas.attachRoundAudio, {
+          arenaId: arena._id,
+          roundNumber: 1,
+          vcAudioStorageId: ttsResult.storageId,
+        });
         await ctx.runMutation(internal.arenas.recordEvent, {
           arenaId: arena._id,
           partner: "assemblyai",
@@ -163,21 +266,9 @@ export const scoutAndOpenArena = internalAction({
           message: `AssemblyAI TTS unavailable (${ttsResult.error ?? "unknown"}); text question ready.`,
         });
       }
-
-      await ctx.runMutation(internal.arenas.openArenaWithRoundOne, {
-        arenaId: arena._id,
-        liveViewUrl,
-        anchorSessionId: sessionId,
-        pageHeadline,
-        pageSummary,
-        sitePreview,
-        vcQuestion: grill.vcQuestion,
-        targetWeakness: grill.targetWeakness,
-        vcAudioStorageId,
-      });
     } catch (err) {
       await ctx.runMutation(internal.arenas.markArenaError, {
-        arenaId: arena._id,
+        arenaId: args.arenaId,
         errorMessage: err instanceof Error ? err.message : String(err),
       });
     }
@@ -190,50 +281,79 @@ export const gradeAndNextRound = internalAction({
     roundNumber: v.number(),
   },
   handler: async (ctx, args) => {
-    const bundle = await ctx.runQuery(internal.arenas.getArenaBundleInternal, {
-      arenaId: args.arenaId,
-    });
-    if (!bundle) return;
-    const { arena, rounds, receipts } = bundle;
-
-    const activeRound = rounds.find((r) => r.roundNumber === args.roundNumber);
-    if (!activeRound?.founderTranscript) return;
-
-    // 1. Query Supermemory for earlier round claims before storing the new claim
-    let supermemoryHits: Array<{ id: string; text: string; similarity: number }> = [];
-    if (args.roundNumber > 1) {
-      const searchRes = await checkPriorClaims(
-        arena.slug,
-        activeRound.founderTranscript
-      );
-      if (searchRes.ok) {
-        supermemoryHits = searchRes.hits;
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "supermemory",
-          message: `Retrieved ${supermemoryHits.length} prior claim memories from namespace hotseat_${arena.slug}.`,
-        });
-      } else if (searchRes.error) {
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "supermemory",
-          message: searchRes.error,
-        });
-      }
-    }
-
     try {
-      // 2. Grade current defense and generate next round cross-examination (or final verdict)
-      const grade = await gradeDefenseAndFollowUp({
-        hostname: arena.hostname,
-        roundNumber: args.roundNumber,
-        currentScore: arena.score,
-        vcQuestion: activeRound.vcQuestion,
-        founderTranscript: activeRound.founderTranscript,
-        priorRounds: rounds,
-        supermemoryHits,
-        receipts,
+      const bundle = await ctx.runQuery(internal.arenas.getArenaBundleInternal, {
+        arenaId: args.arenaId,
       });
+      if (!bundle) return;
+      const { arena, rounds, receipts } = bundle;
+
+      const activeRound = rounds.find((r) => r.roundNumber === args.roundNumber);
+      if (!activeRound?.founderTranscript || activeRound.judgeNote) return;
+
+      // 1. Query Supermemory for earlier round claims before storing the new claim
+      let supermemoryHits: Array<{ id: string; text: string; similarity: number }> = [];
+      if (args.roundNumber > 1) {
+        try {
+          const searchRes = await checkPriorClaims(
+            arena.slug,
+            activeRound.vcQuestion,
+            activeRound.founderTranscript
+          );
+          if (searchRes.ok) {
+            const currentDocPrefix = `${arena.slug}_r${args.roundNumber}`;
+            supermemoryHits = searchRes.hits.filter(
+              (h) => !h.id.startsWith(currentDocPrefix)
+            );
+            await ctx.runMutation(internal.arenas.recordEvent, {
+              arenaId: arena._id,
+              partner: "supermemory",
+              message: `Retrieved ${supermemoryHits.length} prior claim memories from namespace hotseat_${arena.slug}.`,
+            });
+          } else if (searchRes.error) {
+            await ctx.runMutation(internal.arenas.recordEvent, {
+              arenaId: arena._id,
+              partner: "supermemory",
+              message: searchRes.error,
+            });
+          }
+        } catch (err) {
+          await ctx.runMutation(internal.arenas.recordEvent, {
+            arenaId: arena._id,
+            partner: "supermemory",
+            message: `Supermemory lookup fallback: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          });
+        }
+      }
+
+      // 2. Grade current defense AND persist claim to Supermemory in parallel
+      const [grade, smWrite] = await Promise.all([
+        gradeDefenseAndFollowUp({
+          hostname: arena.hostname,
+          roundNumber: args.roundNumber,
+          currentScore: arena.score,
+          vcQuestion: activeRound.vcQuestion,
+          founderTranscript: activeRound.founderTranscript,
+          priorRounds: rounds,
+          supermemoryHits,
+          receipts,
+        }),
+        storeFounderClaim(
+          arena.slug,
+          args.roundNumber,
+          activeRound.vcQuestion,
+          activeRound.founderTranscript
+        ).catch((err) => ({
+          ok: false,
+          docId: undefined,
+          status: "failed" as const,
+          error: `Supermemory write error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        })),
+      ]);
 
       await ctx.runMutation(internal.arenas.recordEvent, {
         arenaId: arena._id,
@@ -242,19 +362,6 @@ export const gradeAndNextRound = internalAction({
           grade.scoreDelta >= 0 ? `+${grade.scoreDelta}` : grade.scoreDelta
         } pts)${grade.contradictionFlag ? " — CONTRADICTION FLAGGED!" : "."}`,
       });
-
-      // 3. Persist this round's claim to Supermemory + synthesize next VC audio in parallel
-      const [smWrite, ttsNext] = await Promise.all([
-        storeFounderClaim(
-          arena.slug,
-          args.roundNumber,
-          activeRound.vcQuestion,
-          activeRound.founderTranscript
-        ),
-        grade.nextVcQuestion
-          ? synthesizeVcVoice(ctx, grade.nextVcQuestion)
-          : Promise.resolve(null),
-      ]);
 
       if (smWrite.ok) {
         await ctx.runMutation(internal.arenas.recordEvent, {
@@ -269,6 +376,13 @@ export const gradeAndNextRound = internalAction({
           message: smWrite.error,
         });
       }
+
+      const supermemoryStatus: "indexed" | "queued" | "failed" = smWrite.status;
+
+      // 3. Synthesize next VC audio if not final round
+      const ttsNext = grade.nextVcQuestion
+        ? await synthesizeVcVoice(ctx, grade.nextVcQuestion)
+        : null;
 
       let nextVcAudioStorageId: Id<"_storage"> | undefined;
       if (ttsNext) {
@@ -296,6 +410,7 @@ export const gradeAndNextRound = internalAction({
         scoreDelta: grade.scoreDelta,
         judgeNote: grade.judgeNote,
         contradictionFlag: grade.contradictionFlag ?? undefined,
+        supermemoryStatus,
         nextVcQuestion: grade.nextVcQuestion ?? undefined,
         nextTargetWeakness: grade.nextTargetWeakness ?? undefined,
         nextVcAudioStorageId,
@@ -303,7 +418,7 @@ export const gradeAndNextRound = internalAction({
       });
     } catch (err) {
       await ctx.runMutation(internal.arenas.markArenaError, {
-        arenaId: arena._id,
+        arenaId: args.arenaId,
         errorMessage: err instanceof Error ? err.message : String(err),
       });
     }
