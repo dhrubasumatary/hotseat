@@ -86,7 +86,8 @@ function extractUrlFromText(text: string): string | null {
   const fullUrl = text.match(/https?:\/\/[^\s<>"')]+/i);
   if (fullUrl) {
     try {
-      const parsed = new URL(fullUrl[0]);
+      const cleaned = fullUrl[0].replace(/[.,!?;:]+$/, "");
+      const parsed = new URL(cleaned);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
         return parsed.toString();
       }

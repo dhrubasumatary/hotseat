@@ -97,16 +97,16 @@ export function ReceiptsPanel({
   const currentTab = activeTab;
 
   const totalVotes = fundVotes + passVotes;
-  const fundPct = totalVotes > 0 ? Math.round((fundVotes / totalVotes) * 100) : 50;
-  const passPct = 100 - fundPct;
+  const fundPct = totalVotes > 0 ? Math.round((fundVotes / totalVotes) * 100) : 0;
+  const passPct = totalVotes > 0 ? 100 - fundPct : 0;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-      <section className="rail-section" aria-label="What the AI found">
+      <section className="rail-section" aria-label="Ammo and receipts">
         <div className="rail-heading-wrap">
-          <h3 className="rail-heading">What the AI Found</h3>
+          <h3 className="rail-heading">Ammo &amp; Receipts</h3>
           <p className="rail-subhead">
-            Public reviews &amp; facts used to challenge you
+            Public dirt &amp; facts used to roast the pitch
           </p>
         </div>
 
@@ -242,6 +242,7 @@ export function ReceiptsPanel({
               type="button"
               className={`crowd-btn fund ${myVote === "fund" ? "active" : ""}`}
               aria-pressed={myVote === "fund"}
+              disabled={myVote === "fund"}
               onClick={() => onCastVote("fund")}
             >
               <ThumbsUp size={13} aria-hidden="true" />
@@ -251,6 +252,7 @@ export function ReceiptsPanel({
               type="button"
               className={`crowd-btn pass ${myVote === "pass" ? "active" : ""}`}
               aria-pressed={myVote === "pass"}
+              disabled={myVote === "pass"}
               onClick={() => onCastVote("pass")}
             >
               <ThumbsDown size={13} aria-hidden="true" />

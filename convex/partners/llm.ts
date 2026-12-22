@@ -11,6 +11,7 @@ export interface OpeningGrillResult {
 export interface DefenseGradeResult {
   scoreDelta: number;
   judgeNote: string;
+  shortPunchline: string | null;
   contradictionFlag: string | null;
   nextVcQuestion: string | null;
   nextTargetWeakness: string | null;
@@ -45,7 +46,7 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
             contents: [{ role: "user", parts: [{ text: prompt }] }],
             generationConfig: {
               responseMimeType: "application/json",
-              temperature: 0.65,
+              temperature: 0.88,
               ...(model === "gemini-2.5-flash"
                 ? { thinkingConfig: { thinkingBudget: 0 } }
                 : {}),
@@ -57,6 +58,9 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
         if (!res.ok) {
           const errText = await res.text();
           lastError = `Gemini ${model} failed (${res.status}): ${errText.slice(0, 200)}`;
+          if (res.status === 400 || res.status === 401 || res.status === 403) {
+            throw new Error(lastError);
+          }
           if (res.status === 429 || res.status >= 500) {
             await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
             continue;
@@ -82,6 +86,9 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
         }
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
+        if (/\(40[013]\)/.test(lastError)) {
+          throw err;
+        }
         if (attempt === 0) {
           await new Promise((r) => setTimeout(r, 500));
           continue;
@@ -144,8 +151,9 @@ TASK:
 Write Round 1's Opening Grill question.
 Rules:
 1. Hit a specific landing-page claim, pricing angle, competitor, or Reddit complaint from the data above through your persona lens.
-2. Keep "vcQuestion" under 38 words, conversational and spoken-word ready (no markdown, no bullets, no emojis, punchy studio broadcast tone).
-3. "targetWeakness" should be a 4-8 word label summarizing the attack vector (e.g., "Crowded moat vs. free OSS alternatives").
+2. STRICT: 1–2 punchy spoken sentences, MAX 22 words total, ending on a blunt dare or trap. No markdown, bullets, or emojis.
+3. BANNED throat-clearing: never say "Walk me through…", "I'd love to understand…", "That's interesting, however…", or "Help me understand…".
+4. "targetWeakness": a crisp 3–6 word attack vector label.
 
 Return valid JSON only matching:
 {
@@ -157,9 +165,9 @@ Return valid JSON only matching:
   return {
     vcQuestion:
       result.vcQuestion?.trim() ||
-      `Your site ${input.hostname} promises big differentiation, yet crowded competitors do this cheaper. Why shouldn't an enterprise customer switch tomorrow?`,
+      `Everyone ships a shinier ${input.hostname} clone for free — why haven't your customers bailed yet?`,
     targetWeakness:
-      result.targetWeakness?.trim() || "Moat & pricing defensibility",
+      result.targetWeakness?.trim() || "Zero switching cost",
   };
 }
 
@@ -238,21 +246,23 @@ TASK:
    - Vague or partial answer that stays high-level without fully dodging: -4 to +4.
    - Empty buzzwords, dodge, or weak hand-waving: -6 to -12.
    - Direct contradiction against an earlier round claim (e.g., changing pricing, free tier vs enterprise-only, open-source vs proprietary, user/revenue figures, or reversing an earlier statement): -15 to -20 AND set "contradictionFlag" to a crisp 1-sentence alert explaining the exact contradiction! Otherwise set "contradictionFlag" to null.
-2. "judgeNote": 1-2 crisp sentences evaluating the defense objectively in your persona voice.
-3. ${
+2. "judgeNote": deliver a savage, funny, 1-sentence broadcast zinger verdict (MAX 18 words) reacting directly to what they just said — zero rubric language, no throat-clearing.
+3. "shortPunchline": 2–4 ALL-CAPS memeable stamp words summarizing the hit (e.g. "PURE COPE", "CAUGHT IN 4K", "SHARK BAIT", "BIG W", "TERM SHEET ENERGY", "NICE DODGE", "OUT OF AMMO").
+4. ${
     isFinal
       ? `This is the FINAL round (Round 3). Set "nextVcQuestion" to null, "nextTargetWeakness" to null, and set "verdict" based strictly on projected score (${input.currentScore} + scoreDelta): "funded" (>=70), "on_the_fence" (45..69), or "cooked" (<45).`
-      : `Generate Round ${input.roundNumber + 1}'s cross-examination "nextVcQuestion" (max 38 words, spoken-word ready, no markdown/emojis). STRICTLY DO NOT repeat any attack vector listed above. ${
+      : `Generate Round ${input.roundNumber + 1}'s cross-examination "nextVcQuestion" (1–2 punchy sentences, MAX 22 words, ending on a blunt dare/trap, no markdown/emojis). BANNED phrases: "Walk me through…", "I'd love to understand…", "That's interesting, however…". STRICTLY DO NOT repeat any attack vector listed above. ${
           input.roundNumber === 1
-            ? "Round 2 arc: dig into unit economics, retention, or pressure-test the exact mechanism behind the founder's Round 1 answer."
-            : "Round 3 arc: force a hard trade-off, expose any contradiction, or ask how they survive an incumbent killing their main wedge."
-        } Set "nextTargetWeakness" (4-8 words, distinct from prior vectors) and "verdict" to null.`
+            ? "Round 2 arc: hit unit economics, retention, or expose the weakest link in their Round 1 claim."
+            : "Round 3 arc: force a brutal trade-off, spring a contradiction trap, or dare them to survive an incumbent cloning their wedge."
+        } Set "nextTargetWeakness" (3-6 words, distinct from prior vectors) and "verdict" to null.`
   }
 
 Return valid JSON only matching:
 {
   "scoreDelta": number,
   "judgeNote": "string",
+  "shortPunchline": "string",
   "contradictionFlag": "string | null",
   "nextVcQuestion": "string | null",
   "nextTargetWeakness": "string | null",
@@ -274,10 +284,28 @@ Return valid JSON only matching:
       : "cooked"
     : null;
 
+  const fallbackPunchline =
+    raw.contradictionFlag && raw.contradictionFlag !== "null"
+      ? "CAUGHT IN 4K"
+      : clampedDelta >= 12
+      ? "TERM SHEET ENERGY"
+      : clampedDelta >= 5
+      ? "BIG W"
+      : clampedDelta <= -10
+      ? "PURE COPE"
+      : "NICE TRY";
+
   return {
     scoreDelta: clampedDelta,
     judgeNote:
-      raw.judgeNote?.trim() || "Defense logged; tightening focus on defensibility.",
+      raw.judgeNote?.trim() ||
+      (clampedDelta >= 5
+        ? "Fine, you actually brought receipts this time."
+        : "That sounded great in a pitch deck and nowhere else."),
+    shortPunchline:
+      raw.shortPunchline && raw.shortPunchline !== "null"
+        ? raw.shortPunchline.trim().toUpperCase().slice(0, 28)
+        : fallbackPunchline,
     contradictionFlag:
       raw.contradictionFlag && raw.contradictionFlag !== "null"
         ? raw.contradictionFlag.trim()
@@ -285,10 +313,10 @@ Return valid JSON only matching:
     nextVcQuestion: isFinal
       ? null
       : raw.nextVcQuestion?.trim() ||
-        "Walk me through your real unit economics and retention when competition cuts prices in half.",
+        "An incumbent cuts your price in half tomorrow — what stops churn by Friday?",
     nextTargetWeakness: isFinal
       ? null
-      : raw.nextTargetWeakness?.trim() || "Unit economics & retention risk",
+      : raw.nextTargetWeakness?.trim() || "Incumbent kill switch",
     verdict,
   };
 }

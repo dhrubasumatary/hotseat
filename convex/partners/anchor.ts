@@ -286,7 +286,27 @@ async function fetchRenderedHtml(
       signal: AbortSignal.timeout(12000),
     });
     if (res.ok) {
-      const html = await res.text();
+      const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+      let html = "";
+      if (ct.includes("application/json")) {
+        try {
+          const parsed = (await res.json()) as {
+            html?: string;
+            content?: string;
+            data?: { html?: string; content?: string };
+          };
+          html =
+            parsed?.data?.html ||
+            parsed?.data?.content ||
+            parsed?.html ||
+            parsed?.content ||
+            "";
+        } catch {
+          html = "";
+        }
+      } else {
+        html = await res.text();
+      }
       if (html && html.length > 80) {
         return {
           html,
@@ -415,7 +435,9 @@ export async function deleteAnchorSession(sessionId: string): Promise<boolean> {
   const apiKey = process.env.ANCHORBROWSER_API_KEY;
   if (!apiKey || !sessionId) return false;
   try {
-    const res = await fetch(`https://api.anchorbrowser.io/v1/sessions/${sessionId}`, {
+    const res = await fetch(
+      `https://api.anchorbrowser.io/v1/sessions/${encodeURIComponent(sessionId)}`,
+      {
       method: "DELETE",
       headers: {
         "anchor-api-key": apiKey,

@@ -66,6 +66,7 @@ export default defineSchema({
     founderTranscript: v.optional(v.string()),
     scoreDelta: v.optional(v.number()),
     judgeNote: v.optional(v.string()),
+    shortPunchline: v.optional(v.string()),
     contradictionFlag: v.optional(v.string()),
     targetWeakness: v.optional(v.string()),
     supermemoryStatus: v.optional(
@@ -100,6 +101,7 @@ export default defineSchema({
   rateLimits: defineTable({
     key: v.string(),
     lastRequestAt: v.number(),
+    windowStartAt: v.optional(v.number()),
     count: v.number(),
   }).index("by_key", ["key"]),
 });

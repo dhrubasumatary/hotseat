@@ -20,6 +20,14 @@ import {
 } from "react";
 import { api } from "../../convex/_generated/api";
 import { useVoiceDefense } from "../hooks/useVoiceDefense";
+import { playCountdownTick, playMicOn } from "../utils/soundFx";
+
+const SHOT_CLOCK_SECONDS = 25;
+const TENSION_LINES = [
+  "Checking your receipts…",
+  "Consulting the group chat…",
+  "Sharpening the red pen…",
+];
 
 export interface RoundRow {
   _id: string;
@@ -51,6 +59,7 @@ interface VoiceDeskProps {
   onToggleMute?: () => void;
   persona?: "vc" | "hn" | "buyer";
   onPitchYourself?: () => void;
+  pitchRetrying?: boolean;
 }
 
 const PERSONA_BADGES: Record<"vc" | "hn" | "buyer", string> = {
@@ -74,6 +83,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       onToggleMute,
       persona = "vc",
       onPitchYourself,
+      pitchRetrying = false,
     },
     ref
   ) {
@@ -90,6 +100,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const [speechSynthActive, setSpeechSynthActive] = useState(false);
   const [audioDuration, setAudioDuration] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [shotClock, setShotClock] = useState(SHOT_CLOCK_SECONDS);
+  const [tensionIdx, setTensionIdx] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -248,7 +260,42 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     setAudioError(null);
     setAudioDuration(0);
     setAutoplayBlocked(false);
+    setShotClock(SHOT_CLOCK_SECONDS);
+    setTensionIdx(0);
   }, [currentRound, status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Visible 25s Shot Clock with urgent tick at <= 5s
+  useEffect(() => {
+    if (
+      status !== "live" ||
+      isSpectator ||
+      isWaitingForGrading ||
+      submitting ||
+      isBeatActive
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setShotClock((prev) => {
+        if (prev <= 0) return 0;
+        const next = prev - 1;
+        if (next > 0 && next <= 5) {
+          playCountdownTick(next <= 3, muted);
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [status, isSpectator, isWaitingForGrading, submitting, isBeatActive, muted]);
+
+  // Cycle tension copy while AI grades
+  useEffect(() => {
+    if (!isWaitingForGrading && !submitting) return;
+    const id = window.setInterval(() => {
+      setTensionIdx((i) => (i + 1) % TENSION_LINES.length);
+    }, 1300);
+    return () => window.clearInterval(id);
+  }, [isWaitingForGrading, submitting]);
 
   // Cleanup VC audio on unmount
   useEffect(() => {
@@ -520,8 +567,9 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     if (isSpectator || isWaitingForGrading || submitting) return;
     setSubmitError(null);
     cancelAllVcAudio();
+    playMicOn(muted);
     await voice.start();
-  }, [cancelAllVcAudio, isSpectator, isWaitingForGrading, submitting, voice]);
+  }, [cancelAllVcAudio, isSpectator, isWaitingForGrading, muted, submitting, voice]);
 
   const handleStopAndSubmit = useCallback(
     async (showEmptyError = false) => {
@@ -613,13 +661,6 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       toggleSpeakRef.current();
     };
 
-    const onBlur = () => {
-      // Only stop on blur when actively recording so browser mic-permission prompts aren't aborted
-      if (recordingOnlyRef.current) {
-        void stopQuietlyRef.current();
-      }
-    };
-
     const onVisibilityChange = () => {
       if (document.hidden && recordingStateRef.current) {
         void stopQuietlyRef.current();
@@ -627,11 +668,9 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     };
 
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [isSpectator, typedMode, status, isWaitingForGrading, submitting]);
@@ -681,11 +720,24 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       {activeRound && (
         <>
           <div className="whisper-line">
-            <span>
-              {isSpectator
-                ? `Round ${activeRound.roundNumber} of 3`
-                : `Your turn · Round ${activeRound.roundNumber} of 3`}
+            <span className="on-air-round-tag">
+              <span className="verdict-dot live" aria-hidden="true" />
+              ON AIR · ROUND {activeRound.roundNumber}/3
             </span>
+            {!isSpectator && status === "live" && (
+              <span
+                className={`shot-clock-pill${
+                  shotClock <= 5
+                    ? " urgent"
+                    : shotClock <= 10
+                    ? " warn"
+                    : ""
+                }`}
+                aria-label={`${shotClock} seconds on shot clock`}
+              >
+                {shotClock > 0 ? `${shotClock}s` : "OVERTIME"}
+              </span>
+            )}
             {persona !== "vc" && (
               <span className="pill" style={{ padding: "2px 9px", fontSize: 11 }}>
                 {PERSONA_BADGES[persona]}
@@ -693,12 +745,26 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
             )}
             {activeRound.targetWeakness && (
               <span className="verdict-topic-tag">
-                Topic: {activeRound.targetWeakness}
+                EXPOSED: {activeRound.targetWeakness}
               </span>
             )}
           </div>
 
-          <h2 className="vc-hero-question">“{activeRound.vcQuestion}”</h2>
+          <h2 className="vc-hero-question" key={activeRound._id}>
+            {(() => {
+              const words = activeRound.vcQuestion.trim().split(/\s+/);
+              return words.map((word, idx) => (
+                <span
+                  key={`${activeRound._id}-w-${idx}`}
+                  className="word-reveal"
+                  style={{ animationDelay: `${Math.min(idx * 26, 560)}ms` }}
+                >
+                  {idx === 0 ? `“${word}` : word}
+                  {idx === words.length - 1 ? "”" : " "}
+                </span>
+              ));
+            })()}
+          </h2>
 
           <div className="voice-strip">
             <button
@@ -783,9 +849,10 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     <button
                       type="button"
                       className="claim-mic-link"
+                      disabled={pitchRetrying}
                       onClick={() => onPitchYourself()}
                     >
-                      Pitch {hostname} yourself →
+                      {pitchRetrying ? "Starting…" : `Pitch ${hostname} yourself →`}
                     </button>
                   )}
                 </div>
@@ -804,43 +871,60 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                       style={{ animation: "spin 1s linear infinite" }}
                       aria-hidden="true"
                     />
-                    Scoring your pitch…
+                    {TENSION_LINES[tensionIdx]}
                   </button>
                 </>
               ) : !typedMode ? (
                 <>
-                  <button
-                    type="button"
-                    className={`speak-btn${
-                      voice.isRecording
-                        ? " listening"
-                        : voice.isConnecting
-                        ? " connecting"
-                        : ""
-                    }`}
-                    onClick={handleToggleSpeak}
-                  >
-                    {voice.isConnecting ? (
-                      <>
-                        <Loader2
-                          size={18}
-                          style={{ animation: "spin 1s linear infinite" }}
-                          aria-hidden="true"
+                  <div className="speak-btn-wrap">
+                    <button
+                      type="button"
+                      className={`speak-btn${
+                        voice.isRecording
+                          ? " listening"
+                          : voice.isConnecting
+                          ? " connecting"
+                          : ""
+                      }`}
+                      onClick={handleToggleSpeak}
+                    >
+                      {voice.isConnecting ? (
+                        <>
+                          <Loader2
+                            size={18}
+                            style={{ animation: "spin 1s linear infinite" }}
+                            aria-hidden="true"
+                          />
+                          Connecting…
+                        </>
+                      ) : voice.isRecording ? (
+                        <>
+                          <Mic size={18} aria-hidden="true" />
+                          {voice.hasSpeechActivity && voice.silenceSecondsLeft <= 2
+                            ? `Sending in ${voice.silenceSecondsLeft}s…`
+                            : "Listening…"}
+                        </>
+                      ) : (
+                        <>
+                          <Mic size={18} aria-hidden="true" />
+                          Take the Mic
+                        </>
+                      )}
+                    </button>
+                    {voice.isRecording && voice.hasSpeechActivity && (
+                      <div className="pause-fuse-track" aria-hidden="true">
+                        <div
+                          className="pause-fuse-fill"
+                          style={{
+                            width: `${Math.max(
+                              0,
+                              Math.min(100, (voice.silenceSecondsLeft / 2) * 100)
+                            )}%`,
+                          }}
                         />
-                        Connecting…
-                      </>
-                    ) : voice.isRecording ? (
-                      <>
-                        <Mic size={18} aria-hidden="true" />
-                        Listening…
-                      </>
-                    ) : (
-                      <>
-                        <Mic size={18} aria-hidden="true" />
-                        Take the Mic
-                      </>
+                      </div>
                     )}
-                  </button>
+                  </div>
 
                   {!voice.isRecording && !voice.isConnecting && !activeCaptionText && (
                     <span className="ptt-hint">

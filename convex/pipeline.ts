@@ -158,9 +158,23 @@ export const scoutAndOpenArena = internalAction({
       });
 
       // Parallel fast scrape (<=5s HTTP) + Tier-1 Treg search (~3.5s) to cut startup latency
+      const scrapePromise = scrapeTargetPage(arena.url, arena.hostname).then(
+        async (scraped) => {
+          // Stream sitePreview immediately so the Loading Ammo montage updates live
+          await ctx
+            .runMutation(internal.arenas.saveSitePreview, {
+              arenaId: arena._id,
+              pageHeadline: scraped.pageHeadline,
+              sitePreview: scraped.sitePreview,
+            })
+            .catch(() => {});
+          return scraped;
+        }
+      );
+
       const [scrapedSettled, tregSettled] = await Promise.allSettled([
-        scrapeTargetPage(arena.url, arena.hostname),
-        scoutTargetReceipts(arena.hostname, arena.slug, undefined, false),
+        scrapePromise,
+        scoutTargetReceipts(arena.hostname, arena.slug, undefined, { tier: "tier1" }),
       ]);
 
       let pageHeadline = arena.hostname;
@@ -236,18 +250,49 @@ export const scoutAndOpenArena = internalAction({
         });
       }
 
-      // Run Tier-2 category fallback only when Tier-1 found < 2 receipts
-      if (receiptsForLlm.length < 2 && contextKeywords) {
+      // Stream Tier-1 receipts live into the Loading Ammo montage before Tier-2/Gemini
+      const seenKeys = new Set<string>();
+      const dedupeReceipts = (
+        rows: typeof receiptsForLlm
+      ): typeof receiptsForLlm => {
+        const out: typeof receiptsForLlm = [];
+        for (const r of rows) {
+          const key = (r.sourceUrl || r.title).trim().toLowerCase();
+          if (key && seenKeys.has(key)) continue;
+          if (key) seenKeys.add(key);
+          out.push(r);
+        }
+        return out;
+      };
+
+      receiptsForLlm = dedupeReceipts(receiptsForLlm);
+      if (receiptsForLlm.length > 0 || totalTregCost > 0) {
+        await ctx.runMutation(internal.arenas.addReceiptsAndCost, {
+          arenaId: arena._id,
+          costMicroUsd: totalTregCost,
+          receipts: receiptsForLlm,
+        });
+      }
+
+      // Run Tier-2 category fallback ONLY (never re-runs Tier-1!) when < 2 hits or 0 Reddit rows
+      const needCatSerp = receiptsForLlm.length < 2;
+      const needCatReddit = !receiptsForLlm.some((r) => r.kind === "reddit");
+      if ((needCatSerp || needCatReddit) && contextKeywords) {
         try {
           const fallback = await scoutTargetReceipts(
             arena.hostname,
             arena.slug,
             contextKeywords,
-            true
+            { tier: "tier2", needCatSerp, needCatReddit }
           );
-          if (fallback.receipts.length > 0) {
-            receiptsForLlm = [...receiptsForLlm, ...fallback.receipts];
-            totalTregCost += fallback.totalCostMicroUsd;
+          const freshTier2 = dedupeReceipts(fallback.receipts);
+          if (freshTier2.length > 0 || fallback.totalCostMicroUsd > 0) {
+            receiptsForLlm = [...receiptsForLlm, ...freshTier2];
+            await ctx.runMutation(internal.arenas.addReceiptsAndCost, {
+              arenaId: arena._id,
+              costMicroUsd: fallback.totalCostMicroUsd,
+              receipts: freshTier2,
+            });
           }
           for (const line of fallback.logs) {
             await ctx.runMutation(internal.arenas.recordEvent, {
@@ -259,14 +304,6 @@ export const scoutAndOpenArena = internalAction({
         } catch {
           // Non-fatal
         }
-      }
-
-      if (receiptsForLlm.length > 0 || totalTregCost > 0) {
-        await ctx.runMutation(internal.arenas.addReceiptsAndCost, {
-          arenaId: arena._id,
-          costMicroUsd: totalTregCost,
-          receipts: receiptsForLlm,
-        });
       }
 
       await ctx.runMutation(internal.arenas.recordEvent, {
@@ -423,6 +460,7 @@ export const gradeAndNextRound = internalAction({
         roundNumber: args.roundNumber,
         scoreDelta: grade.scoreDelta,
         judgeNote: grade.judgeNote,
+        shortPunchline: grade.shortPunchline ?? undefined,
         contradictionFlag: grade.contradictionFlag ?? undefined,
         supermemoryStatus,
         nextVcQuestion: grade.nextVcQuestion ?? undefined,

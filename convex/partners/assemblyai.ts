@@ -103,7 +103,17 @@ export async function synthesizeVcVoice(
 
       const contentType = res.headers.get("content-type") ?? "";
       const audioBuffer = await res.arrayBuffer();
-      if (audioBuffer.byteLength <= 44 || !contentType.toLowerCase().includes("audio")) {
+      const head = new Uint8Array(audioBuffer.slice(0, 4));
+      const hasRiffMagic =
+        head.length === 4 &&
+        head[0] === 0x52 &&
+        head[1] === 0x49 &&
+        head[2] === 0x46 &&
+        head[3] === 0x46;
+      if (
+        audioBuffer.byteLength <= 44 ||
+        (!contentType.toLowerCase().includes("audio") && !hasRiffMagic)
+      ) {
         lastError = `Invalid audio response (bytes=${audioBuffer.byteLength}, content-type=${contentType || "none"})`;
         continue;
       }

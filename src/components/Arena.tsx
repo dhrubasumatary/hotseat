@@ -18,9 +18,11 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
+import { getOrCreateClientKey } from "../utils/clientKey";
+import { ConfettiBurst } from "./ConfettiBurst";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { LiveBrowserPane } from "./LiveBrowserPane";
 import { ReceiptsPanel } from "./ReceiptsPanel";
@@ -28,8 +30,10 @@ import { ScoreCardModal, exportVerdictPng } from "./ScoreCardModal";
 import { VoiceDesk, type VoiceDeskHandle } from "./VoiceDesk";
 import {
   playContradiction,
+  playOnAirGong,
   playScoreDown,
   playScoreUp,
+  playStampSlam,
   playVerdict,
 } from "../utils/soundFx";
 
@@ -48,17 +52,52 @@ interface VerdictBeatState {
   roundNumber: number;
   scoreDelta: number;
   judgeNote: string;
+  shortPunchline?: string;
   contradictionFlag?: string;
   currentTranscript?: string;
   priorRoundNumber?: number;
   priorTranscript?: string;
 }
 
-function getClientKey(): string | null {
+const STANDBY_QUIPS: Record<"vc" | "hn" | "buyer", string[]> = {
+  vc: [
+    "Checking if your landing page is just a Linear clone…",
+    "Hunting for your real moat behind the adjectives…",
+    "Pulling Reddit threads your marketing team buried…",
+    "Calculating how fast an incumbent clones this…",
+  ],
+  hn: [
+    "Checking if this is just an OpenAI wrapper in a trench coat…",
+    "Searching GitHub for the free self-hosted version…",
+    "Preparing questions about latency, lock-in & pricing…",
+    "Reading your H1 with maximum skepticism…",
+  ],
+  buyer: [
+    "Sending your site to security review (they already hate it)…",
+    "Comparing your pricing page against a free spreadsheet…",
+    "Checking if your company will exist in 3 years…",
+    "Sharpening the procurement red pen…",
+  ],
+};
+
+function getDealStakesLabel(score: number): string {
+  if (score >= 85) return "$10M LEAD";
+  if (score >= 70) return "$5M SEED";
+  if (score >= 45) return "$2M SEED";
+  return "$0 · PULLED";
+}
+
+function toEmbedViewerUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined;
   try {
-    return window.localStorage.getItem("hotseat_client_key");
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.set("viewer", "3");
+    parsed.searchParams.set("theme", "dark");
+    parsed.searchParams.set("bgColor", "#09090B");
+    parsed.searchParams.set("brand", "0");
+    return parsed.toString();
   } catch {
-    return null;
+    return rawUrl;
   }
 }
 
@@ -120,6 +159,9 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [verdictBeat, setVerdictBeat] = useState<VerdictBeatState | null>(null);
   const [muted, setMuted] = useState(false);
+  const [shakeMode, setShakeMode] = useState<"soft" | "hard" | null>(null);
+  const [sirenFlash, setSirenFlash] = useState(false);
+  const [confettiKey, setConfettiKey] = useState(0);
 
   const prevScoreRef = useRef<number | null>(null);
   const prevStatusRef = useRef<string | null>(null);
@@ -130,6 +172,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const voiceDeskRef = useRef<VoiceDeskHandle | null>(null);
   const playVerdictTimerRef = useRef<number | null>(null);
+  const shakeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -141,11 +184,28 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const events = data?.events ?? [];
   const challengedRun = data?.challengedRun ?? null;
 
+  const triggerShake = (mode: "soft" | "hard", flashSiren = false) => {
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+    }
+    setShakeMode(mode);
+    if (flashSiren) setSirenFlash(true);
+    shakeTimerRef.current = window.setTimeout(() => {
+      setShakeMode(null);
+      setSirenFlash(false);
+      shakeTimerRef.current = null;
+    }, 620);
+  };
+
   // Reset per-arena state cleanly when navigating between slugs
   useEffect(() => {
     if (playVerdictTimerRef.current !== null) {
       window.clearTimeout(playVerdictTimerRef.current);
       playVerdictTimerRef.current = null;
+    }
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = null;
     }
     prevScoreRef.current = null;
     prevStatusRef.current = null;
@@ -160,20 +220,26 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     setClaimMessage(null);
     setScoreDeltaFlash(null);
     setVerdictBeat(null);
+    setShakeMode(null);
+    setSirenFlash(false);
     return () => {
       if (playVerdictTimerRef.current !== null) {
         window.clearTimeout(playVerdictTimerRef.current);
         playVerdictTimerRef.current = null;
       }
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current);
+        shakeTimerRef.current = null;
+      }
     };
   }, [slug]);
 
-  // Dynamic document title
+  // Dynamic document title (synced with Home.tsx on unmount)
   useEffect(() => {
     if (!arena) return;
     document.title = `HOTSEAT — ${arena.hostname}`;
     return () => {
-      document.title = "HOTSEAT — Live AI VC Pitch Arena";
+      document.title = "HOTSEAT — Your landing page is about to get roasted live.";
     };
   }, [arena?.hostname]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -236,11 +302,16 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       return;
     }
 
+    const wasScouting = prevStatusRef.current === "scouting";
     const wasLive = prevStatusRef.current === "live";
     const prevRound = prevRoundRef.current;
     const newlyJudged = judgedRounds.filter(
       (r) => !seenJudgedRoundsRef.current.has(r.roundNumber)
     );
+
+    if (wasScouting && arena.status === "live") {
+      playOnAirGong(mutedRef.current);
+    }
 
     if (wasLive && (newlyJudged.length > 0 || (prevRound !== null && arena.currentRound > prevRound))) {
       const targetRound =
@@ -255,13 +326,25 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           targetRound.roundNumber,
           targetRound.contradictionFlag
         );
+        const delta = targetRound.scoreDelta ?? 0;
 
         if (targetRound.contradictionFlag) {
           playContradiction(mutedRef.current);
-        } else if ((targetRound.scoreDelta ?? 0) > 0) {
-          playScoreUp(mutedRef.current);
-        } else if ((targetRound.scoreDelta ?? 0) < 0) {
+          triggerShake("hard", true);
+        } else if (delta <= -8) {
           playScoreDown(mutedRef.current);
+          triggerShake("soft", false);
+        } else if (delta > 0) {
+          playScoreUp(mutedRef.current);
+          if (delta >= 15) {
+            setConfettiKey((k) => k + 1);
+          }
+        } else if (delta < 0) {
+          playScoreDown(mutedRef.current);
+        }
+
+        if (arena.status !== "finished" && !targetRound.contradictionFlag) {
+          window.setTimeout(() => playStampSlam(mutedRef.current), 140);
         }
 
         if (arena.status === "finished" && arena.verdict) {
@@ -269,16 +352,23 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             window.clearTimeout(playVerdictTimerRef.current);
           }
           const finalVerdict = arena.verdict;
+          if (finalVerdict === "funded") {
+            setConfettiKey((k) => k + 1);
+          } else if (finalVerdict === "cooked") {
+            triggerShake("hard", true);
+          }
+          // Delay 580ms so round sting & final verdict chord/gavel never collide
           playVerdictTimerRef.current = window.setTimeout(() => {
             playVerdictTimerRef.current = null;
             playVerdict(finalVerdict, mutedRef.current);
-          }, 260);
+          }, 580);
         }
 
         setVerdictBeat({
           roundNumber: targetRound.roundNumber,
-          scoreDelta: targetRound.scoreDelta ?? 0,
+          scoreDelta: delta,
           judgeNote: targetRound.judgeNote,
+          shortPunchline: targetRound.shortPunchline,
           contradictionFlag: targetRound.contradictionFlag,
           currentTranscript: targetRound.founderTranscript,
           priorRoundNumber: priorRound?.roundNumber,
@@ -321,7 +411,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     }
   };
 
-  const myClientKey = getClientKey();
+  const myClientKey = useMemo(() => getOrCreateClientKey(), []);
   const arenaHostKey = arena?.hostClientKey;
   const resolvedPlayerId = arena?.playerUserId ?? arena?.ownerId;
   const resolvedPlayerName = arena?.playerName ?? arena?.ownerName;
@@ -338,12 +428,18 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const isSpectator = !isPlayer;
 
   const handleCastVote = async (choice: "fund" | "pass") => {
-    if (!isSpectator) return;
+    if (!isSpectator || myVote === choice) return;
+    const prevVote = myVote;
     setMyVote(choice);
     try {
-      await castVote({ slug, choice, clientKey: myClientKey ?? "anon" });
+      await castVote({ slug, choice, clientKey: myClientKey });
     } catch (err) {
+      setMyVote(prevVote);
       Sentry.captureException(err);
+      setClaimMessage({
+        text: err instanceof Error ? err.message : "Could not record your vote.",
+        tone: "error",
+      });
     }
   };
 
@@ -353,7 +449,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     try {
       const res = await createArena({
         url: arena.url,
-        clientKey: myClientKey ?? "anon",
+        clientKey: myClientKey,
         persona: arena.persona,
         ...(opts?.challengeSlug ? { challengedArenaSlug: opts.challengeSlug } : {}),
       });
@@ -385,7 +481,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     try {
       const res = await claimMyRun({
         slug,
-        hostClientKey: myClientKey ?? undefined,
+        hostClientKey: myClientKey,
       });
       setClaimMessage({
         text: `Stamped run as ${res.playerName} ✓`,
@@ -401,15 +497,27 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   };
 
   useEffect(() => {
-    if (autoClaimStartedRef.current) return;
-    if (!convexAuthenticated || !arena || resolvedPlayerId) return;
+    if (!arena) return;
     const params = new URLSearchParams(window.location.search);
-    const mode = params.get("stamp") === "1" ? "stamp" : params.get("claim") === "1" ? "claim" : null;
+    const mode =
+      params.get("stamp") === "1"
+        ? "stamp"
+        : params.get("claim") === "1"
+        ? "claim"
+        : null;
     if (!mode) return;
 
+    if (resolvedPlayerId) {
+      window.history.replaceState({}, "", window.location.pathname);
+      if (mode === "stamp" && arena.status === "finished") {
+        setShowModal(true);
+      }
+      return;
+    }
+    if (autoClaimStartedRef.current || !convexAuthenticated) return;
+
     autoClaimStartedRef.current = true;
-    window.history.replaceState({}, "", window.location.pathname);
-    claimMyRun({ slug, hostClientKey: myClientKey ?? undefined })
+    claimMyRun({ slug, hostClientKey: myClientKey })
       .then((res) => {
         setClaimMessage({
           text: `Stamped run as ${res.playerName} ✓`,
@@ -425,6 +533,9 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           text: err instanceof Error ? err.message : "Could not save run to profile.",
           tone: "error",
         });
+      })
+      .finally(() => {
+        window.history.replaceState({}, "", window.location.pathname);
       });
   }, [convexAuthenticated, arena, resolvedPlayerId, slug, myClientKey, claimMyRun]);
 
@@ -529,6 +640,15 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const renderVerdictBeat = (beat: VerdictBeatState) => {
     const isPos = beat.scoreDelta >= 0;
     const formattedDelta = isPos ? `+${beat.scoreDelta}` : `${beat.scoreDelta}`;
+    const stampText =
+      beat.contradictionFlag
+        ? "CAUGHT IN 4K"
+        : beat.shortPunchline || (isPos ? "BIG W" : "PURE COPE");
+    const stampTone = beat.contradictionFlag
+      ? "amber"
+      : isPos
+      ? "funded"
+      : "cooked";
     return (
       <section
         className="verdict-beat"
@@ -544,8 +664,10 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             color: "var(--muted)",
           }}
         >
-          Round {beat.roundNumber} Verdict
+          Round {beat.roundNumber} Reaction
         </div>
+
+        <div className={`rubber-stamp-slam ${stampTone}`}>{stampText}</div>
 
         <div className={`verdict-beat-delta ${isPos ? "pos" : "neg"}`}>
           {formattedDelta}
@@ -629,8 +751,25 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     );
   };
 
+  const stakesLabel = getDealStakesLabel(arena.score);
+  const stakesTone =
+    arena.score >= 70 ? "funded" : arena.score >= 45 ? "on_the_fence" : "cooked";
+  const scoutingQuips = STANDBY_QUIPS[arena.persona ?? "vc"];
+  const activeQuip = scoutingQuips[Math.floor(elapsedSec / 3) % scoutingQuips.length];
+  const latestEvent = events[events.length - 1];
+  const scoutingEmbedUrl = toEmbedViewerUrl(arena.liveViewUrl);
+
   return (
-    <div className="arena-shell">
+    <div
+      className={`arena-shell${
+        shakeMode === "hard"
+          ? " shake-hard"
+          : shakeMode === "soft"
+          ? " shake-soft"
+          : ""
+      }${sirenFlash ? " siren-flash" : ""}`}
+    >
+      <ConfettiBurst triggerKey={confettiKey} />
       <header className="topbar arena-bar">
         <div className="topbar-left">
           <a
@@ -694,6 +833,9 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             aria-label={`Score ${arena.score} out of 100`}
           >
             <div className="score-readout">
+              <span className={`valuation-tag hide-mobile ${stakesTone}`}>
+                {stakesLabel}
+              </span>
               <span className="score-label">SCORE</span>
               <span className="tabular">{arena.score}/100</span>
               {scoreDeltaFlash && (
@@ -761,8 +903,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                 {resolvedPlayerName ? (
                   <div
                     className="overflow-item"
-                    role="menuitem"
-                    aria-disabled="true"
                     style={{ color: "var(--emerald)", cursor: "default" }}
                   >
                     <ShieldCheck size={14} aria-hidden="true" />
@@ -836,68 +976,130 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       )}
 
       {arena.status === "scouting" && (
-        <main className="scouting-stage">
-          <Loader2
-            size={26}
-            color="#FF3B30"
-            style={{ animation: "spin 1s linear infinite" }}
-            aria-hidden="true"
-          />
-          <h1 className="scouting-title">
-            Setting up the Hotseat for {arena.hostname}
-          </h1>
-          <p style={{ color: "var(--muted)", fontSize: 14, margin: 0, maxWidth: 460 }}>
-            Reading the site &amp; public reviews (~15s). Next: answer 3 investor questions by voice or text.
-          </p>
+        <main className="ammo-stage" aria-live="polite">
+          <div className="ammo-header">
+            <span className="ammo-live-pill">
+              <span className="verdict-dot live" aria-hidden="true" />
+              LOADING AMMO
+            </span>
+            <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+              {elapsedSec}s
+            </span>
+          </div>
 
-          <div className="scouting-steps">
-            <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
-              {hasSiteStepDone ? (
-                <CheckCircle2 size={16} color="#10B981" aria-hidden="true" />
-              ) : (
-                <Loader2
-                  size={15}
-                  style={{ animation: "spin 1s linear infinite" }}
-                  aria-hidden="true"
-                />
+          <h1 className="scouting-title">
+            Digging up dirt on {arena.hostname}
+          </h1>
+          <p className="ammo-quip">{activeQuip}</p>
+
+          <div className="ammo-grid">
+            <div className="ammo-left">
+              {arena.sitePreview && (
+                <div className="ammo-site-card">
+                  {arena.sitePreview.ogImage && (
+                    <img
+                      src={arena.sitePreview.ogImage}
+                      alt={`${arena.hostname} preview`}
+                      className="ammo-site-og"
+                    />
+                  )}
+                  <div className="ammo-site-meta">
+                    {arena.sitePreview.faviconUrl && (
+                      <img
+                        src={arena.sitePreview.faviconUrl}
+                        alt=""
+                        width={18}
+                        height={18}
+                        className="ammo-favicon"
+                      />
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ammo-site-title">{arena.sitePreview.title}</div>
+                      {arena.sitePreview.description && (
+                        <div className="ammo-site-desc">
+                          {arena.sitePreview.description}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               )}
-              <span>Reading live site</span>
+
+              {scoutingEmbedUrl && (
+                <div className="ammo-live-frame">
+                  <span className="ammo-badge-live">
+                    <span className="verdict-dot live" aria-hidden="true" />
+                    LIVE SCRAPE
+                  </span>
+                  <iframe
+                    src={scoutingEmbedUrl}
+                    title={`Live browser loading ${arena.hostname}`}
+                    sandbox="allow-same-origin allow-scripts"
+                  />
+                </div>
+              )}
+
+              {!arena.sitePreview && !scoutingEmbedUrl && (
+                <div className="ammo-skeleton">
+                  <Loader2 size={20} color="#FF3B30" className="spin" aria-hidden="true" />
+                  <span>Opening live browser &amp; reading landing page…</span>
+                </div>
+              )}
             </div>
-            <div
-              className={`scouting-step ${
-                hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
-              }`}
-            >
-              {hasMarketStepDone ? (
-                <CheckCircle2 size={16} color="#10B981" aria-hidden="true" />
-              ) : hasSiteStepDone ? (
-                <Loader2
-                  size={15}
-                  style={{ animation: "spin 1s linear infinite" }}
-                  aria-hidden="true"
-                />
-              ) : (
-                <span className="step-dot" aria-hidden="true" />
+
+            <div className="ammo-right">
+              <div className="scouting-steps">
+                <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
+                  {hasSiteStepDone ? (
+                    <CheckCircle2 size={15} color="#10B981" aria-hidden="true" />
+                  ) : (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  )}
+                  <span>Reading live site</span>
+                </div>
+                <div
+                  className={`scouting-step ${
+                    hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
+                  }`}
+                >
+                  {hasMarketStepDone ? (
+                    <CheckCircle2 size={15} color="#10B981" aria-hidden="true" />
+                  ) : hasSiteStepDone ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <span className="step-dot" aria-hidden="true" />
+                  )}
+                  <span>Pulling Reddit &amp; rivals</span>
+                </div>
+                <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
+                  {hasMarketStepDone ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <span className="step-dot" aria-hidden="true" />
+                  )}
+                  <span>Loading Round 1 zinger</span>
+                </div>
+              </div>
+
+              {receipts.length > 0 && (
+                <div className="ammo-receipts-stream">
+                  {receipts.slice(0, 4).map((r) => (
+                    <div key={r._id} className="ammo-receipt-slap">
+                      <span className="ammo-intel-label">
+                        INTEL LOCKED · [{r.kind.toUpperCase()}]
+                      </span>
+                      <span className="ammo-intel-title">{r.title}</span>
+                    </div>
+                  ))}
+                </div>
               )}
-              <span>Pulling reviews &amp; competitors</span>
-            </div>
-            <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
-              {hasMarketStepDone ? (
-                <Loader2
-                  size={15}
-                  style={{ animation: "spin 1s linear infinite" }}
-                  aria-hidden="true"
-                />
-              ) : (
-                <span className="step-dot" aria-hidden="true" />
-              )}
-              <span>Preparing Round 1</span>
             </div>
           </div>
 
-          {elapsedSec >= 20 && (
-            <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-              Still working ({elapsedSec}s elapsed) — larger sites take a few extra seconds.
+          {latestEvent && (
+            <div className="ammo-ticker">
+              <span className="ammo-ticker-tag">[{latestEvent.partner}]</span>
+              <span className="ammo-ticker-msg">{latestEvent.message}</span>
             </div>
           )}
         </main>
@@ -1006,6 +1208,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     onPitchYourself={() =>
                       void handleStartNewRun({ challengeSlug: arena.slug })
                     }
+                    pitchRetrying={retrying}
                   />
                 </div>
               ) : (
@@ -1027,17 +1230,26 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                       </span>
 
                       {challengedRun && (
-                        <span
+                        <a
+                          href={`/arena/${challengedRun.slug}`}
+                          onClick={(e) => {
+                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                              e.preventDefault();
+                              onOpenArena(challengedRun.slug);
+                            }
+                          }}
                           className={`challenge-badge ${
                             arena.score > challengedRun.score ? "beaten" : ""
                           }`}
                         >
                           {arena.score > challengedRun.score
                             ? `BEAT RECORD (+${arena.score - challengedRun.score})`
+                            : arena.score === challengedRun.score
+                            ? `TIED ${challengedRun.score}/100`
                             : `Challenged ${
                                 challengedRun.playerName || "Pitcher"
                               }'s ${challengedRun.score}/100`}
-                        </span>
+                        </a>
                       )}
                     </div>
 
@@ -1294,6 +1506,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                 type="button"
                 className={`crowd-btn fund ${myVote === "fund" ? "active" : ""}`}
                 aria-pressed={myVote === "fund"}
+                disabled={myVote === "fund"}
                 onClick={() => handleCastVote("fund")}
               >
                 <ThumbsUp size={14} aria-hidden="true" />
@@ -1303,6 +1516,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                 type="button"
                 className={`crowd-btn pass ${myVote === "pass" ? "active" : ""}`}
                 aria-pressed={myVote === "pass"}
+                disabled={myVote === "pass"}
                 onClick={() => handleCastVote("pass")}
               >
                 <ThumbsDown size={14} aria-hidden="true" />

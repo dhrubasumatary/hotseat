@@ -145,34 +145,54 @@ function cleanSnippet(text: string | undefined, fallback: string): string {
   return clean.length > 250 ? `${clean.slice(0, 247)}…` : clean;
 }
 
+export type TregTier = "tier1" | "tier2" | "all";
+
+export interface TregTierOptions {
+  tier?: TregTier;
+  needCatSerp?: boolean;
+  needCatReddit?: boolean;
+}
+
 export async function scoutTargetReceipts(
   hostname: string,
   slug: string,
   contextKeywords?: string,
-  runTier2Fallback = true
+  options: TregTierOptions | boolean = { tier: "all" }
 ): Promise<TregScoutResult> {
   const token = process.env.TREG_TOKEN;
   if (!token) {
     throw new Error("TREG_TOKEN environment variable is not configured.");
   }
 
-  const brand = hostname.split(".")[0] || hostname;
+  const resolvedOpts: TregTierOptions =
+    typeof options === "boolean"
+      ? { tier: options ? "all" : "tier1" }
+      : options;
+  const tier: TregTier = resolvedOpts.tier ?? "all";
+
+  // Strip common subdomain prefixes so app.linear.app searches "linear", not "app"
+  const strippedHost = hostname
+    .toLowerCase()
+    .replace(/^(?:www|app|docs|api|blog|mail)\./i, "");
+  const brand = strippedHost.split(".")[0] || hostname.split(".")[0] || hostname;
   const brandNeedle = brand.toLowerCase();
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const hostLower = hostname.toLowerCase();
+  const hostLower = strippedHost.toLowerCase();
   const brandBoundaryRe =
     brandNeedle.length >= 2
       ? new RegExp(`(?:^|[^a-z0-9])${esc(brandNeedle)}(?:$|[^a-z0-9])`, "i")
       : null;
   const matchesTarget = (text: string) => {
     if (!text) return false;
-    if (text.toLowerCase().includes(hostLower)) return true;
+    const low = text.toLowerCase();
+    if (low.includes(hostLower) || low.includes(hostname.toLowerCase())) return true;
     return brandBoundaryRe ? brandBoundaryRe.test(text) : false;
   };
   const logs: string[] = [];
   const receipts: TregReceiptItem[] = [];
   let totalCostMicroUsd = 0;
 
+  if (tier === "tier1" || tier === "all") {
   // Fan out 2 parallel calls: Reddit searched by brand + grouped Google competitor/review SERP
   const [redditRes, competitorRes] = await Promise.all([
     callTregEndpoint(
@@ -328,14 +348,20 @@ export async function scoutTargetReceipts(
       `Competitor SERP returned ${competitorRes.status}: ${competitorRes.errorText}`
     );
   }
+  } // end tier1 / all
 
-  // Tier-2 Category Fallback: run category SERP if < 2 hits, and category Reddit whenever redditRows === 0
+  // Tier-2 Category Fallback: runs ONLY Tier-2 calls (never re-bills Tier-1)
   const cleanKeywords = (contextKeywords || "").trim();
-  const hasRedditHits = receipts.some((r) => r.kind === "reddit");
-  const needCatSerp = receipts.length < 2;
-  const needCatReddit = !hasRedditHits;
+  const needCatSerp =
+    tier === "tier2"
+      ? resolvedOpts.needCatSerp ?? true
+      : receipts.length < 2;
+  const needCatReddit =
+    tier === "tier2"
+      ? resolvedOpts.needCatReddit ?? true
+      : !receipts.some((r) => r.kind === "reddit");
 
-  if (runTier2Fallback && cleanKeywords && (needCatSerp || needCatReddit)) {
+  if ((tier === "tier2" || tier === "all") && cleanKeywords && (needCatSerp || needCatReddit)) {
     const [catSerp, catReddit] = await Promise.all([
       needCatSerp
         ? callTregEndpoint(

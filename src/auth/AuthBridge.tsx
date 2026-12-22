@@ -38,7 +38,9 @@ function useWorkosConvexAuth() {
     async ({ forceRefreshToken }: { forceRefreshToken: boolean }) => {
       if (!user) return null;
       try {
-        const token = await getAccessToken();
+        const token = await getAccessToken(
+          forceRefreshToken ? { forceRefresh: true } : undefined
+        );
         if (forceRefreshToken && !token) return null;
         return token ?? null;
       } catch {

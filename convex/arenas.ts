@@ -48,13 +48,16 @@ function isBlockedHostname(hostname: string): boolean {
       return true;
     }
   }
-  // Block IPv6 private/link-local ranges
-  if (
-    lower.startsWith("fc") ||
-    lower.startsWith("fd") ||
-    lower.startsWith("fe80:")
-  ) {
-    return true;
+  // Block IPv6 private/link-local & IPv4-mapped IPv6 ranges (only when host contains ':')
+  if (lower.includes(":")) {
+    if (
+      lower.startsWith("fc") ||
+      lower.startsWith("fd") ||
+      lower.startsWith("fe80:") ||
+      lower.includes("::ffff:")
+    ) {
+      return true;
+    }
   }
   return !lower.includes(".");
 }
@@ -107,6 +110,7 @@ async function enforceRateLimit(
     await ctx.db.insert("rateLimits", {
       key,
       lastRequestAt: now,
+      windowStartAt: now,
       count: 1,
     });
     return;
@@ -117,7 +121,8 @@ async function enforceRateLimit(
     throw new ConvexError(`Rate limit: wait ${waitSec}s before starting another Hotseat.`);
   }
 
-  const withinWindow = now - existing.lastRequestAt < windowMs;
+  const windowStart = existing.windowStartAt ?? existing.lastRequestAt;
+  const withinWindow = now - windowStart < windowMs;
   const nextCount = withinWindow ? existing.count + 1 : 1;
   if (nextCount > maxPerWindow) {
     throw new ConvexError("Hourly session quota reached for this client. Try again shortly.");
@@ -125,6 +130,7 @@ async function enforceRateLimit(
 
   await ctx.db.patch(existing._id, {
     lastRequestAt: now,
+    windowStartAt: withinWindow ? windowStart : now,
     count: nextCount,
   });
 }
@@ -301,8 +307,22 @@ export const createArena = mutation({
     const now = Date.now();
     const hostClientKey = args.clientKey?.trim().slice(0, 64) || undefined;
     const persona = args.persona ?? "vc";
-    const challengedArenaSlug =
+    const rawChallengeSlug =
       args.challengedArenaSlug?.trim().toLowerCase().slice(0, 24) || undefined;
+    let challengedArenaSlug: string | undefined;
+    if (rawChallengeSlug) {
+      const target = await ctx.db
+        .query("arenas")
+        .withIndex("by_slug", (q) => q.eq("slug", rawChallengeSlug))
+        .unique();
+      if (
+        target &&
+        target.status === "finished" &&
+        target.hostname.toLowerCase() === hostname.toLowerCase()
+      ) {
+        challengedArenaSlug = target.slug;
+      }
+    }
     const arenaId = await ctx.db.insert("arenas", {
       slug,
       url,
@@ -561,7 +581,8 @@ async function applyPlayerRunClaim(
   const keyMatches = Boolean(
     arena.hostClientKey && providedKey && arena.hostClientKey === providedKey
   );
-  const isUnclaimedPhoton = arena.source === "photon" && !existingPlayerId;
+  const isUnclaimedPhoton =
+    arena.source === "photon" && !existingPlayerId && !arena.hostClientKey;
   const alreadyBoundToCaller = existingPlayerId === playerUserId;
 
   if (!keyMatches && !isUnclaimedPhoton && !alreadyBoundToCaller) {
@@ -781,6 +802,37 @@ export const addReceiptsAndCost = internalMutation({
   },
 });
 
+export const saveSitePreview = internalMutation({
+  args: {
+    arenaId: v.id("arenas"),
+    pageHeadline: v.optional(v.string()),
+    sitePreview: v.object({
+      title: v.string(),
+      description: v.optional(v.string()),
+      ogImage: v.optional(v.string()),
+      faviconUrl: v.optional(v.string()),
+      subheadlines: v.array(v.string()),
+      latencyMs: v.optional(v.number()),
+      anchorStatus: v.optional(v.string()),
+    }),
+  },
+  handler: async (ctx, args) => {
+    const arena = await ctx.db.get(args.arenaId);
+    if (!arena) return;
+    const prevAnchor = arena.sitePreview?.anchorStatus;
+    const mergedAnchorStatus =
+      arena.liveViewUrl
+        ? "live_stream"
+        : prevAnchor === "credits_required" || prevAnchor === "unavailable"
+        ? prevAnchor
+        : args.sitePreview.anchorStatus;
+    await ctx.db.patch(args.arenaId, {
+      ...(args.pageHeadline ? { pageHeadline: args.pageHeadline } : {}),
+      sitePreview: { ...args.sitePreview, anchorStatus: mergedAnchorStatus },
+    });
+  },
+});
+
 export const openArenaWithRoundOne = internalMutation({
   args: {
     arenaId: v.id("arenas"),
@@ -806,11 +858,14 @@ export const openArenaWithRoundOne = internalMutation({
   handler: async (ctx, args) => {
     const arena = await ctx.db.get(args.arenaId);
     if (!arena) return;
+    const prevAnchor = arena.sitePreview?.anchorStatus;
     const mergedSitePreview = args.sitePreview
       ? {
           ...args.sitePreview,
           anchorStatus: arena.liveViewUrl
             ? "live_stream"
+            : prevAnchor === "credits_required" || prevAnchor === "unavailable"
+            ? prevAnchor
             : args.sitePreview.anchorStatus,
         }
       : undefined;
@@ -848,6 +903,7 @@ export const applyRoundGradeAndAdvance = internalMutation({
     roundNumber: v.number(),
     scoreDelta: v.number(),
     judgeNote: v.string(),
+    shortPunchline: v.optional(v.string()),
     contradictionFlag: v.optional(v.string()),
     supermemoryStatus: v.optional(
       v.union(v.literal("indexed"), v.literal("queued"), v.literal("failed"))
@@ -879,6 +935,7 @@ export const applyRoundGradeAndAdvance = internalMutation({
     await ctx.db.patch(round._id, {
       scoreDelta: args.scoreDelta,
       judgeNote: args.judgeNote,
+      ...(args.shortPunchline ? { shortPunchline: args.shortPunchline } : {}),
       contradictionFlag: args.contradictionFlag,
       ...(args.supermemoryStatus ? { supermemoryStatus: args.supermemoryStatus } : {}),
     });

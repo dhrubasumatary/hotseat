@@ -4,14 +4,15 @@ import { ArrowRight, Loader2, Play, Search, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
+import { getOrCreateClientKey } from "../utils/clientKey";
 import { warmAudioContext } from "../utils/soundFx";
 
 type PersonaId = "vc" | "hn" | "buyer";
 
 const PERSONA_OPTIONS: Array<{ id: PersonaId; label: string; hint: string }> = [
-  { id: "vc", label: "Tier-1 VC", hint: "Moat, margins & market size" },
-  { id: "hn", label: "Brutal HN Critic", hint: "Wrappers, OSS & architecture" },
-  { id: "buyer", label: "Enterprise Buyer", hint: "SOC2, ROI & switching cost" },
+  { id: "vc", label: "Tier-1 VC", hint: "Will shred your moat, margins & churn" },
+  { id: "hn", label: "Brutal HN Critic", hint: "Will call you a wrapper & link an OSS clone" },
+  { id: "buyer", label: "Enterprise Buyer", hint: "Will bury you in SOC2, ROI & procurement" },
 ];
 
 const PRESET_TARGETS = [
@@ -21,19 +22,6 @@ const PRESET_TARGETS = [
 ];
 
 const STALE_LIVE_MS = 30 * 60 * 1000;
-
-function getOrCreateClientKey(): string {
-  const storageKey = "hotseat_client_key";
-  try {
-    const existing = window.localStorage.getItem(storageKey);
-    if (existing) return existing;
-    const fresh = `hs_${Math.random().toString(36).slice(2, 12)}`;
-    window.localStorage.setItem(storageKey, fresh);
-    return fresh;
-  } catch {
-    return "hs_browser";
-  }
-}
 
 function formatArenaSummary(arena: {
   url: string;
@@ -141,7 +129,7 @@ export function Home({ onOpenArena }: HomeProps) {
   }, [arenas, myArenas, galleryTab, showAllArenas, searchTerm]);
 
   useEffect(() => {
-    document.title = "HOTSEAT — Can your startup survive 3 tough questions?";
+    document.title = "HOTSEAT — Your landing page is about to get roasted live.";
   }, []);
 
   useEffect(() => {
@@ -247,10 +235,10 @@ export function Home({ onOpenArena }: HomeProps) {
       <main className="home-main">
         <section className="hero-stage">
           <h1 className="hero-headline">
-            Can your startup survive 3 tough questions?
+            Your landing page is about to get roasted live.
           </h1>
           <p className="hero-subhead">
-            Paste any website — yours or a famous one. Start at 50/100, survive 3 rounds, hit 70+ to get Funded.
+            Paste any site — yours or a famous one. 3 savage voice rounds. Hit 70+ to get Funded.
           </p>
 
           <form className="command-bar" onSubmit={handleSubmit}>
@@ -282,7 +270,8 @@ export function Home({ onOpenArena }: HomeProps) {
                 </>
               ) : (
                 <>
-                  <span>Step into the Hotseat</span>
+                  <span className="hide-mobile">Step into the Hotseat</span>
+                  <span className="hide-desktop">Pitch</span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </>
               )}
@@ -365,8 +354,13 @@ export function Home({ onOpenArena }: HomeProps) {
                   </>
                 ) : (
                   <>
+                    <span className="roast-mini-bars" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
                     <Play size={11} aria-hidden="true" />
-                    <span>Hear Live Roast</span>
+                    <span>PLAY ROAST</span>
                   </>
                 )}
               </button>
@@ -463,19 +457,27 @@ export function Home({ onOpenArena }: HomeProps) {
             <div className="gallery-state">Loading pitches…</div>
           ) : curatedResult.list.length === 0 ? (
             <div className="gallery-state">
-              No matching pitches yet. Drop a startup URL above to start one.
+              {galleryTab === "mine"
+                ? "No saved runs yet — finish a pitch and stamp your name to keep it here."
+                : "No matching pitches yet. Drop a startup URL above to start one."}
             </div>
           ) : (
             <div className="gallery-grid">
               {curatedResult.list.map((arena) => {
                 const { dotClass, label } = formatArenaVerdict(arena);
                 const href = `/arena/${arena.slug}`;
+                const cardTint =
+                  arena.status === "finished" && arena.verdict === "funded"
+                    ? " funded"
+                    : arena.status === "finished" && arena.verdict === "cooked"
+                    ? " cooked"
+                    : "";
 
                 return (
                   <a
                     key={arena._id}
                     href={href}
-                    className="gallery-tile"
+                    className={`gallery-tile${cardTint}`}
                     onClick={(e) => {
                       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                         e.preventDefault();
