@@ -1,0 +1,293 @@
+"use node";
+
+export interface TregReceiptItem {
+  kind: "reddit" | "competitor" | "pricing";
+  title: string;
+  snippet: string;
+  sourceUrl?: string;
+  costMicroUsd: number;
+  callId?: string;
+}
+
+export interface TregScoutResult {
+  receipts: TregReceiptItem[];
+  totalCostMicroUsd: number;
+  logs: string[];
+}
+
+interface RawSearchRow {
+  title?: string;
+  name?: string;
+  url?: string;
+  link?: string;
+  permalink?: string;
+  snippet?: string;
+  description?: string;
+  selftext?: string;
+  text?: string;
+  subreddit?: string;
+  score?: number;
+  num_comments?: number;
+}
+
+async function callTregEndpoint(
+  endpointId: string,
+  body: Record<string, unknown>,
+  slug: string,
+  token: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: any;
+  costMicroUsd: number;
+  callId?: string;
+  servedBy?: string;
+  errorText?: string;
+}> {
+  let res: Response;
+  let rawText = "";
+  try {
+    res = await fetch(`https://treg.to/call/${endpointId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // Rule: Always send X-Treg-Token; never Authorization: Bearer
+        "X-Treg-Token": token,
+        "X-Treg-Route-Max-Cost": "0.05",
+        "X-Treg-Meta": `app=hotseat,arena=${slug.replace(/[^a-zA-Z0-9._:-]/g, "")}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(22000),
+    });
+    rawText = await res.text();
+  } catch (err) {
+    return {
+      ok: false,
+      status: 408,
+      data: null,
+      costMicroUsd: 0,
+      errorText: err instanceof Error ? err.message : "Treg request timed out",
+    };
+  }
+
+  const costHeader = res.headers.get("x-treg-cost-micro");
+  const callId = res.headers.get("x-treg-call-id") ?? undefined;
+  const servedByHeader = res.headers.get("x-treg-served-by") ?? undefined;
+
+  let data: any = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    data = null;
+  }
+
+  const headerCost = costHeader ? Number(costHeader) : NaN;
+  const bodyCost =
+    typeof data?._treg?.charged_micro === "number"
+      ? data._treg.charged_micro
+      : 0;
+  const costMicroUsd = Number.isFinite(headerCost) ? headerCost : bodyCost;
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      data,
+      costMicroUsd,
+      callId,
+      servedBy: servedByHeader ?? data?._treg?.served_by,
+      errorText:
+        data?.message || data?.detail || data?.error || `HTTP ${res.status}`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    data,
+    costMicroUsd,
+    callId,
+    servedBy: servedByHeader ?? data?._treg?.served_by,
+  };
+}
+
+function extractRows(data: any): RawSearchRow[] {
+  if (!data) return [];
+  const candidates = [
+    data?.output?.results,
+    data?.output?.posts,
+    data?.output?.items,
+    data?.output?.organic_results,
+    data?.raw?.organic_results,
+    data?.raw?.results,
+    data?.raw?.posts,
+    data?.raw?.data?.children?.map((c: any) => c?.data),
+    data?.results,
+  ];
+  for (const arr of candidates) {
+    if (Array.isArray(arr) && arr.length > 0) {
+      return arr;
+    }
+  }
+  return [];
+}
+
+function cleanSnippet(text: string | undefined, fallback: string): string {
+  const clean = (text || "")
+    .replace(/(?:\.\.\.|…)\s*Read more/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return fallback;
+  return clean.length > 250 ? `${clean.slice(0, 247)}…` : clean;
+}
+
+export async function scoutTargetReceipts(
+  hostname: string,
+  slug: string
+): Promise<TregScoutResult> {
+  const token = process.env.TREG_TOKEN;
+  if (!token) {
+    throw new Error("TREG_TOKEN environment variable is not configured.");
+  }
+
+  const brand = hostname.split(".")[0] || hostname;
+  const brandNeedle = brand.toLowerCase();
+  const logs: string[] = [];
+  const receipts: TregReceiptItem[] = [];
+  let totalCostMicroUsd = 0;
+
+  // Fan out 2 parallel calls: Reddit community receipts + Google competitor/complaint SERP
+  const redditQuery = hostname;
+  const [redditRes, competitorRes] = await Promise.all([
+    callTregEndpoint(
+      "treg.reddit.search.posts",
+      { q: redditQuery, sort: "relevance" },
+      slug,
+      token
+    ),
+    callTregEndpoint(
+      "treg.google.serp.organic",
+      { q: `"${hostname}" OR "${brand}" alternatives OR review OR pricing`, limit: 6 },
+      slug,
+      token
+    ),
+  ]);
+
+  totalCostMicroUsd += redditRes.costMicroUsd + competitorRes.costMicroUsd;
+
+  if (redditRes.ok) {
+    const rawRows = extractRows(redditRes.data);
+    // Keep rows that mention the target brand/domain cleanly to cut unrelated noise
+    const relevantRows = rawRows.filter((row) => {
+      const hay = `${row.title ?? ""} ${row.selftext ?? ""} ${row.snippet ?? ""} ${
+        row.subreddit ?? ""
+      }`.toLowerCase();
+      return hay.includes(brandNeedle) || hay.includes(hostname.toLowerCase());
+    });
+    const rows = (relevantRows.length >= 2 ? relevantRows : rawRows).slice(0, 4);
+    logs.push(
+      `Reddit lookup via ${redditRes.servedBy ?? "treg"} returned ${rows.length} relevant posts ($${(
+        redditRes.costMicroUsd / 1_000_000
+      ).toFixed(5)}).`
+    );
+    const perRowCost =
+      rows.length > 0 ? Math.round(redditRes.costMicroUsd / rows.length) : 0;
+    for (const row of rows) {
+      const title = cleanSnippet(row.title || row.name, `Reddit discussion on ${hostname}`);
+      const rawBody = (row.selftext || row.snippet || row.description || row.text || "").trim();
+      const snippet = rawBody
+        ? cleanSnippet(
+            row.subreddit ? `r/${row.subreddit} — ${rawBody}` : rawBody,
+            `Community thread mentioning ${hostname}`
+          )
+        : row.subreddit
+        ? `Active community thread in r/${row.subreddit} discussing ${brand}.`
+        : `Community thread discussing ${hostname}.`;
+      const rawUrl = row.url || row.link;
+      const sourceUrl =
+        rawUrl && rawUrl.startsWith("http")
+          ? rawUrl
+          : row.permalink
+          ? `https://www.reddit.com${row.permalink}`
+          : undefined;
+      receipts.push({
+        kind: "reddit",
+        title,
+        snippet,
+        sourceUrl,
+        costMicroUsd: perRowCost,
+        callId: redditRes.callId,
+      });
+    }
+  } else {
+    logs.push(`Reddit call returned ${redditRes.status}: ${redditRes.errorText}`);
+  }
+
+  // If native Reddit search returned 0 rows, run a quick site:reddit.com Google SERP fallback
+  if (receipts.filter((r) => r.kind === "reddit").length === 0) {
+    const redditSerp = await callTregEndpoint(
+      "treg.google.serp.organic",
+      { q: `site:reddit.com "${brand}" OR "${hostname}"`, limit: 4 },
+      slug,
+      token
+    );
+    totalCostMicroUsd += redditSerp.costMicroUsd;
+    if (redditSerp.ok) {
+      const rows = extractRows(redditSerp.data).slice(0, 3);
+      logs.push(
+        `Reddit SERP fallback via ${redditSerp.servedBy ?? "treg"} found ${rows.length} threads ($${(
+          redditSerp.costMicroUsd / 1_000_000
+        ).toFixed(5)}).`
+      );
+      const perRowCost =
+        rows.length > 0 ? Math.round(redditSerp.costMicroUsd / rows.length) : 0;
+      for (const row of rows) {
+        receipts.push({
+          kind: "reddit",
+          title: cleanSnippet(row.title, `Reddit thread on ${brand}`),
+          snippet: cleanSnippet(row.snippet || row.description, `Discussion of ${hostname}`),
+          sourceUrl: row.url || row.link,
+          costMicroUsd: perRowCost,
+          callId: redditSerp.callId,
+        });
+      }
+    } else {
+      logs.push(`Reddit SERP fallback ${redditSerp.status}: ${redditSerp.errorText}`);
+    }
+  }
+
+  if (competitorRes.ok) {
+    const rows = extractRows(competitorRes.data).slice(0, 5);
+    logs.push(
+      `Competitor & pricing SERP via ${competitorRes.servedBy ?? "treg"} returned ${rows.length} hits ($${(
+        competitorRes.costMicroUsd / 1_000_000
+      ).toFixed(5)}).`
+    );
+    const perRowCost =
+      rows.length > 0 ? Math.round(competitorRes.costMicroUsd / rows.length) : 0;
+    for (const row of rows) {
+      const title = cleanSnippet(row.title || row.name, `${brand} market landscape`);
+      const snippet = cleanSnippet(
+        row.snippet || row.description || row.text,
+        `Market alternative / review result for ${hostname}`
+      );
+      const isPricing = /pricing|cost|expensive|free tier|plan/i.test(
+        `${title} ${snippet}`
+      );
+      receipts.push({
+        kind: isPricing ? "pricing" : "competitor",
+        title,
+        snippet,
+        sourceUrl: row.url || row.link,
+        costMicroUsd: perRowCost,
+        callId: competitorRes.callId,
+      });
+    }
+  } else {
+    logs.push(
+      `Competitor SERP returned ${competitorRes.status}: ${competitorRes.errorText}`
+    );
+  }
+
+  return { receipts, totalCostMicroUsd, logs };
+}
