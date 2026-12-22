@@ -158,6 +158,17 @@ export async function scoutTargetReceipts(
 
   const brand = hostname.split(".")[0] || hostname;
   const brandNeedle = brand.toLowerCase();
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hostLower = hostname.toLowerCase();
+  const brandBoundaryRe =
+    brandNeedle.length >= 2
+      ? new RegExp(`(?:^|[^a-z0-9])${esc(brandNeedle)}(?:$|[^a-z0-9])`, "i")
+      : null;
+  const matchesTarget = (text: string) => {
+    if (!text) return false;
+    if (text.toLowerCase().includes(hostLower)) return true;
+    return brandBoundaryRe ? brandBoundaryRe.test(text) : false;
+  };
   const logs: string[] = [];
   const receipts: TregReceiptItem[] = [];
   let totalCostMicroUsd = 0;
@@ -185,17 +196,6 @@ export async function scoutTargetReceipts(
 
   if (redditRes.ok) {
     const rawRows = extractRows(redditRes.data);
-    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const hostLower = hostname.toLowerCase();
-    const brandBoundaryRe =
-      brandNeedle.length >= 2
-        ? new RegExp(`(?:^|[^a-z0-9])${esc(brandNeedle)}(?:$|[^a-z0-9])`, "i")
-        : null;
-    const matchesTarget = (text: string) => {
-      if (!text) return false;
-      if (text.toLowerCase().includes(hostLower)) return true;
-      return brandBoundaryRe ? brandBoundaryRe.test(text) : false;
-    };
 
     // Strict relevance filter: word-boundary brand/hostname match on title or body (never subreddit alone)
     const relevantRows = rawRows.filter((row) => {
@@ -266,6 +266,7 @@ export async function scoutTargetReceipts(
         .filter((row) => {
           const titleText = (row.title || row.name || "").trim();
           const bodyText = (row.snippet || row.description || row.text || "").trim();
+          if (!matchesTarget(`${titleText} ${bodyText}`)) return false;
           return Boolean(bodyText || titleText.length >= 18);
         })
         .slice(0, 3);
@@ -328,26 +329,35 @@ export async function scoutTargetReceipts(
     );
   }
 
-  // Tier-2 Category Fallback: ensure small/new domains still get real market & Reddit context
+  // Tier-2 Category Fallback: run category SERP if < 2 hits, and category Reddit whenever redditRows === 0
   const cleanKeywords = (contextKeywords || "").trim();
-  if (runTier2Fallback && receipts.length < 2 && cleanKeywords) {
-    const [catSerp, catReddit] = await Promise.all([
-      callTregEndpoint(
-        "treg.google.serp.organic",
-        { q: `${cleanKeywords} competitors pricing alternatives`, limit: 5 },
-        slug,
-        token
-      ),
-      callTregEndpoint(
-        "treg.google.serp.organic",
-        { q: `site:reddit.com ${cleanKeywords}`, limit: 4 },
-        slug,
-        token
-      ),
-    ]);
-    totalCostMicroUsd += catSerp.costMicroUsd + catReddit.costMicroUsd;
+  const hasRedditHits = receipts.some((r) => r.kind === "reddit");
+  const needCatSerp = receipts.length < 2;
+  const needCatReddit = !hasRedditHits;
 
-    if (catSerp.ok) {
+  if (runTier2Fallback && cleanKeywords && (needCatSerp || needCatReddit)) {
+    const [catSerp, catReddit] = await Promise.all([
+      needCatSerp
+        ? callTregEndpoint(
+            "treg.google.serp.organic",
+            { q: `${cleanKeywords} competitors pricing alternatives`, limit: 5 },
+            slug,
+            token
+          )
+        : Promise.resolve(null),
+      needCatReddit
+        ? callTregEndpoint(
+            "treg.google.serp.organic",
+            { q: `site:reddit.com ${cleanKeywords}`, limit: 4 },
+            slug,
+            token
+          )
+        : Promise.resolve(null),
+    ]);
+    if (catSerp) totalCostMicroUsd += catSerp.costMicroUsd;
+    if (catReddit) totalCostMicroUsd += catReddit.costMicroUsd;
+
+    if (catSerp?.ok) {
       const rows = extractRows(catSerp.data).slice(0, 4);
       logs.push(
         `Tier-2 category SERP (${cleanKeywords}) returned ${rows.length} hits ($${(
@@ -374,11 +384,11 @@ export async function scoutTargetReceipts(
           callId: catSerp.callId,
         });
       }
-    } else {
+    } else if (catSerp) {
       logs.push(`Tier-2 category SERP ${catSerp.status}: ${catSerp.errorText}`);
     }
 
-    if (catReddit.ok) {
+    if (catReddit?.ok) {
       const rows = extractRows(catReddit.data)
         .filter((row) => {
           const titleText = (row.title || row.name || "").trim();
@@ -407,7 +417,7 @@ export async function scoutTargetReceipts(
           callId: catReddit.callId,
         });
       }
-    } else {
+    } else if (catReddit) {
       logs.push(`Tier-2 category Reddit ${catReddit.status}: ${catReddit.errorText}`);
     }
   }

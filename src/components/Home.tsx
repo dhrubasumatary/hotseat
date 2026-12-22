@@ -4,6 +4,7 @@ import { ArrowRight, Loader2, Play, Search, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
+import { warmAudioContext } from "../utils/soundFx";
 
 type PersonaId = "vc" | "hn" | "buyer";
 
@@ -31,19 +32,6 @@ function getOrCreateClientKey(): string {
     return fresh;
   } catch {
     return "hs_browser";
-  }
-}
-
-function unlockAudioContext(): void {
-  try {
-    const w = window as Window & { webkitAudioContext?: typeof AudioContext };
-    const Ctx = window.AudioContext || w.webkitAudioContext;
-    if (!Ctx) return;
-    const ac = new Ctx();
-    void ac.resume().catch(() => {});
-    window.setTimeout(() => void ac.close().catch(() => {}), 500);
-  } catch {
-    // Ignore browsers blocking AudioContext initialization
   }
 }
 
@@ -88,6 +76,7 @@ export function Home({ onOpenArena }: HomeProps) {
   const [urlInput, setUrlInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [persona, setPersona] = useState<PersonaId>("vc");
+  const [galleryTab, setGalleryTab] = useState<"all" | "mine">("all");
   const [showAllArenas, setShowAllArenas] = useState(false);
   const [roastPlaying, setRoastPlaying] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -101,9 +90,31 @@ export function Home({ onOpenArena }: HomeProps) {
     search: searchTerm.trim() || undefined,
     limit: 40,
   });
+  const myArenas = useQuery(
+    api.arenas.listMyArenas,
+    auth.isAuthenticated ? { limit: 30 } : "skip"
+  );
   const featuredRoast = useQuery(api.arenas.getFeaturedRoast);
 
+  const activePersonaHint =
+    PERSONA_OPTIONS.find((p) => p.id === persona)?.hint ?? "";
+
+  useEffect(() => {
+    if (!auth.isAuthenticated && galleryTab === "mine") {
+      setGalleryTab("all");
+    }
+  }, [auth.isAuthenticated, galleryTab]);
+
   const curatedResult = useMemo(() => {
+    if (galleryTab === "mine") {
+      const q = searchTerm.trim().toLowerCase();
+      const filtered = myArenas
+        ? q
+          ? myArenas.filter((a) => a.hostname.toLowerCase().includes(q))
+          : myArenas
+        : undefined;
+      return { list: filtered, hiddenCount: 0 };
+    }
     if (!arenas) return { list: undefined, hiddenCount: 0 };
     if (showAllArenas || searchTerm.trim()) {
       return { list: arenas, hiddenCount: 0 };
@@ -127,7 +138,7 @@ export function Home({ onOpenArena }: HomeProps) {
     }
 
     return { list: curated, hiddenCount: hidden };
-  }, [arenas, showAllArenas, searchTerm]);
+  }, [arenas, myArenas, galleryTab, showAllArenas, searchTerm]);
 
   useEffect(() => {
     document.title = "HOTSEAT — Can your startup survive 3 tough questions?";
@@ -168,7 +179,7 @@ export function Home({ onOpenArena }: HomeProps) {
     }
     if (launching) return;
 
-    unlockAudioContext();
+    warmAudioContext();
     setError(null);
     setLaunching(true);
     try {
@@ -239,7 +250,7 @@ export function Home({ onOpenArena }: HomeProps) {
             Can your startup survive 3 tough questions?
           </h1>
           <p className="hero-subhead">
-            Paste any website. Start at 50/100 — survive 3 rounds and hit 70+ to get Funded.
+            Paste any website — yours or a famous one. Start at 50/100, survive 3 rounds, hit 70+ to get Funded.
           </p>
 
           <form className="command-bar" onSubmit={handleSubmit}>
@@ -255,8 +266,8 @@ export function Home({ onOpenArena }: HomeProps) {
                 setUrlInput(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="your-startup.com"
-              aria-label="Startup URL"
+              placeholder="stripe.com or your-startup.com"
+              aria-label="Website URL to pitch"
               disabled={launching}
             />
             <button
@@ -271,7 +282,7 @@ export function Home({ onOpenArena }: HomeProps) {
                 </>
               ) : (
                 <>
-                  <span>Start Pitch</span>
+                  <span>Step into the Hotseat</span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </>
               )}
@@ -289,7 +300,6 @@ export function Home({ onOpenArena }: HomeProps) {
                 type="button"
                 role="radio"
                 aria-checked={persona === opt.id}
-                title={opt.hint}
                 className={`persona-chip ${persona === opt.id ? "active" : ""}`}
                 onClick={() => setPersona(opt.id)}
               >
@@ -297,6 +307,9 @@ export function Home({ onOpenArena }: HomeProps) {
               </button>
             ))}
           </div>
+          <p className="persona-hint-caption" aria-live="polite">
+            {activePersonaHint}
+          </p>
 
           {error && (
             <p role="alert" aria-live="polite" className="home-error">
@@ -353,7 +366,7 @@ export function Home({ onOpenArena }: HomeProps) {
                 ) : (
                   <>
                     <Play size={11} aria-hidden="true" />
-                    <span>Hear 10s Roast</span>
+                    <span>Hear Live Roast</span>
                   </>
                 )}
               </button>
@@ -384,24 +397,52 @@ export function Home({ onOpenArena }: HomeProps) {
         <section className="gallery-section" aria-label="Recent pitches">
           <div className="gallery-head">
             <div className="gallery-head-left">
-              <h2 className="gallery-title">Recent pitches</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                <h2 className="gallery-title">
+                  {galleryTab === "mine" ? "My Runs" : "Recent pitches"}
+                </h2>
+                {auth.isAuthenticated && (
+                  <div className="gallery-tabs" role="tablist" aria-label="Pitch list view">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryTab === "all"}
+                      className={`gallery-tab ${galleryTab === "all" ? "active" : ""}`}
+                      onClick={() => setGalleryTab("all")}
+                    >
+                      All Pitches
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={galleryTab === "mine"}
+                      className={`gallery-tab ${galleryTab === "mine" ? "active" : ""}`}
+                      onClick={() => setGalleryTab("mine")}
+                    >
+                      My Runs
+                    </button>
+                  </div>
+                )}
+              </div>
               <span className="gallery-legend">
                 70+ Funded · 45–69 On the Fence · &lt;45 Cooked
               </span>
             </div>
 
             <div className="gallery-search-wrap">
-              {(curatedResult.hiddenCount > 0 || showAllArenas) && !searchTerm.trim() && (
-                <button
-                  type="button"
-                  className="gallery-toggle-btn"
-                  onClick={() => setShowAllArenas((v) => !v)}
-                >
-                  {showAllArenas
-                    ? "Show curated"
-                    : `Show all (+${curatedResult.hiddenCount})`}
-                </button>
-              )}
+              {galleryTab === "all" &&
+                (curatedResult.hiddenCount > 0 || showAllArenas) &&
+                !searchTerm.trim() && (
+                  <button
+                    type="button"
+                    className="gallery-toggle-btn"
+                    onClick={() => setShowAllArenas((v) => !v)}
+                  >
+                    {showAllArenas
+                      ? "Show curated"
+                      : `Show all (+${curatedResult.hiddenCount})`}
+                  </button>
+                )}
               <div className="gallery-search">
                 <Search size={14} aria-hidden="true" />
                 <input
@@ -466,6 +507,14 @@ export function Home({ onOpenArena }: HomeProps) {
                       <span>
                         {arena.fundVotes} Fund · {arena.passVotes} Pass
                       </span>
+                      {(arena.playerName ?? arena.ownerName) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span style={{ color: "var(--ink-secondary)" }}>
+                            Pitched by {arena.playerName ?? arena.ownerName} ✓
+                          </span>
+                        </>
+                      )}
                     </div>
                   </a>
                 );

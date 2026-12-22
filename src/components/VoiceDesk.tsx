@@ -40,16 +40,17 @@ export interface VoiceDeskHandle {
 
 interface VoiceDeskProps {
   slug: string;
+  hostname: string;
+  hostClientKey?: string;
   status: "scouting" | "live" | "finished" | "error";
   currentRound: number;
   rounds: RoundRow[];
   isSpectator?: boolean;
   isBeatActive?: boolean;
-  authConfigured?: boolean;
   muted?: boolean;
   onToggleMute?: () => void;
   persona?: "vc" | "hn" | "buyer";
-  onRequestClaim?: () => void;
+  onPitchYourself?: () => void;
 }
 
 const PERSONA_BADGES: Record<"vc" | "hn" | "buyer", string> = {
@@ -62,16 +63,17 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   function VoiceDesk(
     {
       slug,
+      hostname,
+      hostClientKey,
       status,
       currentRound,
       rounds,
       isSpectator = false,
       isBeatActive = false,
-      authConfigured = false,
       muted: controlledMuted,
       onToggleMute,
       persona = "vc",
-      onRequestClaim,
+      onPitchYourself,
     },
     ref
   ) {
@@ -143,7 +145,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       }
       const text = rawText.trim();
       if (!text) {
-        setSubmitError("Speak or type your defense before submitting.");
+        setSubmitError("Speak or type your pitch before submitting.");
         return;
       }
 
@@ -158,19 +160,20 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
           roundNumber,
           transcript: text,
           inputMode: mode,
+          hostClientKey,
         });
       } catch (err) {
         autoSubmittedRoundRef.current = null;
         Sentry.captureException(err);
         setSubmitError(
-          err instanceof Error ? err.message : "Failed to submit defense."
+          err instanceof Error ? err.message : "Failed to submit pitch."
         );
       } finally {
         submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [slug, submitDefense]
+    [slug, hostClientKey, submitDefense]
   );
 
   const handleAutoSubmit = useCallback(
@@ -776,13 +779,13 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                 )}
                 <div className="spectator-voice-note">
                   <span>Audience mode — vote Fund or Pass</span>
-                  {authConfigured && (
+                  {onPitchYourself && (
                     <button
                       type="button"
                       className="claim-mic-link"
-                      onClick={() => onRequestClaim?.()}
+                      onClick={() => onPitchYourself()}
                     >
-                      Own this site? Verify to answer
+                      Pitch {hostname} yourself →
                     </button>
                   )}
                 </div>
@@ -801,7 +804,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                       style={{ animation: "spin 1s linear infinite" }}
                       aria-hidden="true"
                     />
-                    Checking your defense…
+                    Scoring your pitch…
                   </button>
                 </>
               ) : !typedMode ? (
@@ -834,7 +837,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     ) : (
                       <>
                         <Mic size={18} aria-hidden="true" />
-                        Tap to Answer
+                        Take the Mic
                       </>
                     )}
                   </button>
@@ -909,7 +912,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     <div role="alert" className="voice-error">
                       <MicOff size={14} aria-hidden="true" />
                       <span>
-                        {voice.error} — type your defense below to continue.
+                        {voice.error} — type your pitch below to continue.
                       </span>
                     </div>
                   )}
@@ -917,7 +920,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                   <form className="type-composer" onSubmit={handleTypedSubmit}>
                     <textarea
                       name="defenseTranscript"
-                      aria-label="Your defense"
+                      aria-label="Your pitch"
                       className="type-textarea"
                       value={draftTranscript}
                       onChange={(e) => setDraftTranscript(e.target.value)}

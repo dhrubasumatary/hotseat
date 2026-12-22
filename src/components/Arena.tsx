@@ -101,7 +101,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const data = useQuery(api.arenas.getArenaBySlug, { slug });
   const castVote = useMutation(api.arenas.castVote);
   const createArena = useMutation(api.arenas.createArena);
-  const claimArenaVerified = useAction(api.arenas.claimArenaVerified);
+  const claimMyRun = useAction(api.arenas.claimMyRun);
   const auth = useOptionalAuth();
   const { isAuthenticated: convexAuthenticated } = useConvexAuth();
 
@@ -129,6 +129,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const autoClaimStartedRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const voiceDeskRef = useRef<VoiceDeskHandle | null>(null);
+  const playVerdictTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -138,9 +139,14 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const rounds = data?.rounds ?? [];
   const receipts = data?.receipts ?? [];
   const events = data?.events ?? [];
+  const challengedRun = data?.challengedRun ?? null;
 
   // Reset per-arena state cleanly when navigating between slugs
   useEffect(() => {
+    if (playVerdictTimerRef.current !== null) {
+      window.clearTimeout(playVerdictTimerRef.current);
+      playVerdictTimerRef.current = null;
+    }
     prevScoreRef.current = null;
     prevStatusRef.current = null;
     prevRoundRef.current = null;
@@ -154,6 +160,12 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     setClaimMessage(null);
     setScoreDeltaFlash(null);
     setVerdictBeat(null);
+    return () => {
+      if (playVerdictTimerRef.current !== null) {
+        window.clearTimeout(playVerdictTimerRef.current);
+        playVerdictTimerRef.current = null;
+      }
+    };
   }, [slug]);
 
   // Dynamic document title
@@ -161,7 +173,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     if (!arena) return;
     document.title = `HOTSEAT — ${arena.hostname}`;
     return () => {
-      document.title = "HOTSEAT — Live AI VC Pitch Interrogation";
+      document.title = "HOTSEAT — Live AI VC Pitch Arena";
     };
   }, [arena?.hostname]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -253,8 +265,13 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
         }
 
         if (arena.status === "finished" && arena.verdict) {
-          window.setTimeout(() => {
-            playVerdict(arena.verdict!, mutedRef.current);
+          if (playVerdictTimerRef.current !== null) {
+            window.clearTimeout(playVerdictTimerRef.current);
+          }
+          const finalVerdict = arena.verdict;
+          playVerdictTimerRef.current = window.setTimeout(() => {
+            playVerdictTimerRef.current = null;
+            playVerdict(finalVerdict, mutedRef.current);
           }, 260);
         }
 
@@ -305,16 +322,20 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   };
 
   const myClientKey = getClientKey();
-  const arenaHostKey = (arena as { hostClientKey?: string } | undefined)
-    ?.hostClientKey;
-  const isFounder = arena
-    ? arena.ownerId
-      ? Boolean(auth.userId && auth.userId === arena.ownerId)
+  const arenaHostKey = arena?.hostClientKey;
+  const resolvedPlayerId = arena?.playerUserId ?? arena?.ownerId;
+  const resolvedPlayerName = arena?.playerName ?? arena?.ownerName;
+  const keyMatchesHost = Boolean(
+    arenaHostKey && myClientKey && arenaHostKey === myClientKey
+  );
+  const isPlayer = arena
+    ? resolvedPlayerId
+      ? Boolean(auth.userId && auth.userId === resolvedPlayerId) || keyMatchesHost
       : arenaHostKey
-      ? Boolean(myClientKey && arenaHostKey === myClientKey)
+      ? keyMatchesHost
       : true
     : true;
-  const isSpectator = !isFounder;
+  const isSpectator = !isPlayer;
 
   const handleCastVote = async (choice: "fund" | "pass") => {
     if (!isSpectator) return;
@@ -326,7 +347,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     }
   };
 
-  const handleRetry = async () => {
+  const handleStartNewRun = async (opts?: { challengeSlug?: string }) => {
     if (!arena || retrying) return;
     setRetrying(true);
     try {
@@ -334,42 +355,46 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
         url: arena.url,
         clientKey: myClientKey ?? "anon",
         persona: arena.persona,
+        ...(opts?.challengeSlug ? { challengedArenaSlug: opts.challengeSlug } : {}),
       });
       onOpenArena(res.slug);
     } catch (err) {
       Sentry.captureException(err);
       setClaimMessage({
-        text: err instanceof Error ? err.message : "Could not restart arena.",
+        text: err instanceof Error ? err.message : "Could not launch a new run.",
         tone: "error",
       });
       setRetrying(false);
     }
   };
 
-  const handleClaimBadge = async () => {
+  const handleStampProfile = async (fromModal = false) => {
     setMenuOpen(false);
     setClaimMessage(null);
     if (!auth.configured) {
       setClaimMessage({
-        text: "Founder verification is not configured yet.",
+        text: "Profile sign-in is not configured yet.",
         tone: "error",
       });
       return;
     }
     if (!auth.isAuthenticated) {
-      await auth.signIn(`/arena/${slug}?claim=1`);
+      await auth.signIn(`/arena/${slug}?${fromModal ? "stamp=1" : "claim=1"}`);
       return;
     }
     try {
-      const res = await claimArenaVerified({ slug });
+      const res = await claimMyRun({
+        slug,
+        hostClientKey: myClientKey ?? undefined,
+      });
       setClaimMessage({
-        text: `Verified badge claimed as ${res.ownerName}.`,
+        text: `Stamped run as ${res.playerName} ✓`,
         tone: "success",
       });
     } catch (err) {
       Sentry.captureException(err);
       setClaimMessage({
-        text: err instanceof Error ? err.message : "Could not claim badge.",
+        text: err instanceof Error ? err.message : "Could not save run to profile.",
         tone: "error",
       });
     }
@@ -377,27 +402,31 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
   useEffect(() => {
     if (autoClaimStartedRef.current) return;
-    if (!convexAuthenticated || !arena || arena.ownerId) return;
+    if (!convexAuthenticated || !arena || resolvedPlayerId) return;
     const params = new URLSearchParams(window.location.search);
-    if (params.get("claim") !== "1") return;
+    const mode = params.get("stamp") === "1" ? "stamp" : params.get("claim") === "1" ? "claim" : null;
+    if (!mode) return;
 
     autoClaimStartedRef.current = true;
     window.history.replaceState({}, "", window.location.pathname);
-    claimArenaVerified({ slug })
+    claimMyRun({ slug, hostClientKey: myClientKey ?? undefined })
       .then((res) => {
         setClaimMessage({
-          text: `Verified badge claimed as ${res.ownerName}.`,
+          text: `Stamped run as ${res.playerName} ✓`,
           tone: "success",
         });
+        if (mode === "stamp" && arena.status === "finished") {
+          setShowModal(true);
+        }
       })
       .catch((err) => {
         Sentry.captureException(err);
         setClaimMessage({
-          text: err instanceof Error ? err.message : "Could not claim badge.",
+          text: err instanceof Error ? err.message : "Could not save run to profile.",
           tone: "error",
         });
       });
-  }, [convexAuthenticated, arena, slug, claimArenaVerified]);
+  }, [convexAuthenticated, arena, resolvedPlayerId, slug, myClientKey, claimMyRun]);
 
   if (data === undefined) {
     return (
@@ -729,7 +758,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
             {menuOpen && (
               <div className="overflow-popover" role="menu">
-                {arena.ownerId ? (
+                {resolvedPlayerName ? (
                   <div
                     className="overflow-item"
                     role="menuitem"
@@ -737,19 +766,19 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     style={{ color: "var(--emerald)", cursor: "default" }}
                   >
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>Verified: {arena.ownerName || "Founder"}</span>
+                    <span>Pitched by {resolvedPlayerName} ✓</span>
                   </div>
-                ) : (
+                ) : isPlayer && auth.configured ? (
                   <button
                     type="button"
                     className="overflow-item"
                     role="menuitem"
-                    onClick={handleClaimBadge}
+                    onClick={() => void handleStampProfile(false)}
                   >
                     <Award size={14} aria-hidden="true" />
-                    <span>Verify I own this site</span>
+                    <span>Save run to profile</span>
                   </button>
-                )}
+                ) : null}
 
                 <button
                   type="button"
@@ -784,6 +813,25 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           >
             <X size={14} aria-hidden="true" />
           </button>
+        </div>
+      )}
+
+      {arena.status === "live" && challengedRun && (
+        <div
+          className="claim-banner"
+          style={{ borderRadius: 0, padding: "7px 16px", fontSize: 12 }}
+        >
+          <span>
+            Challenging{" "}
+            <strong style={{ color: "var(--ink)" }}>
+              {challengedRun.playerName || "Pitcher"}
+            </strong>
+            &apos;s{" "}
+            <strong className="mono" style={{ color: "var(--ink)" }}>
+              {challengedRun.score}/100
+            </strong>{" "}
+            — beat it to take the record.
+          </span>
         </div>
       )}
 
@@ -884,7 +932,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             <button
               type="button"
               className="btn-primary"
-              onClick={handleRetry}
+              onClick={() => void handleStartNewRun()}
               disabled={retrying}
             >
               <RotateCcw size={14} aria-hidden="true" />
@@ -945,29 +993,67 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     key={arena.slug}
                     ref={voiceDeskRef}
                     slug={arena.slug}
+                    hostname={arena.hostname}
+                    hostClientKey={myClientKey ?? undefined}
                     status={arena.status}
                     currentRound={arena.currentRound}
                     rounds={rounds}
                     isSpectator={isSpectator}
                     isBeatActive={Boolean(verdictBeat)}
-                    authConfigured={auth.configured}
                     muted={muted}
                     onToggleMute={() => setMuted((m) => !m)}
                     persona={arena.persona}
-                    onRequestClaim={handleClaimBadge}
+                    onPitchYourself={() =>
+                      void handleStartNewRun({ challengeSlug: arena.slug })
+                    }
                   />
                 </div>
               ) : (
                 !verdictBeat && (
                 <>
                   <section className={`verdict-inline-hero ${resolvedVerdict}`}>
-                    <span className={`pill ${resolvedVerdict}`}>
-                      <Award size={12} aria-hidden="true" />
-                      {verdictLabel}
-                    </span>
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <span className={`pill ${resolvedVerdict}`}>
+                        <Award size={12} aria-hidden="true" />
+                        {verdictLabel}
+                      </span>
+
+                      {challengedRun && (
+                        <span
+                          className={`challenge-badge ${
+                            arena.score > challengedRun.score ? "beaten" : ""
+                          }`}
+                        >
+                          {arena.score > challengedRun.score
+                            ? `BEAT RECORD (+${arena.score - challengedRun.score})`
+                            : `Challenged ${
+                                challengedRun.playerName || "Pitcher"
+                              }'s ${challengedRun.score}/100`}
+                        </span>
+                      )}
+                    </div>
 
                     <div className="verdict-inline-score tabular">
                       {arena.score}/100
+                    </div>
+
+                    <div className="player-badge-inline">
+                      {resolvedPlayerName ? (
+                        <>
+                          <ShieldCheck size={13} color="#10B981" aria-hidden="true" />
+                          <span>Pitched by {resolvedPlayerName} ✓</span>
+                        </>
+                      ) : (
+                        <span>Guest Pitcher</span>
+                      )}
                     </div>
 
                     <div style={{ fontSize: 13, color: "var(--muted)" }}>
@@ -979,44 +1065,79 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     </div>
 
                     <div className="verdict-inline-actions">
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={() => setShowModal(true)}
-                      >
-                        <Share2 size={14} aria-hidden="true" />
-                        <span>Share Verdict Card</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-pill"
-                        onClick={() =>
-                          void exportVerdictPng({
-                            slug: arena.slug,
-                            hostname: arena.hostname,
-                            score: arena.score,
-                            verdict: resolvedVerdict,
-                            fundVotes: arena.fundVotes,
-                            passVotes: arena.passVotes,
-                            scoreTrajectory,
-                            sharpestQuote,
-                            contradictionCount,
-                            ownerName: arena.ownerName,
-                          })
-                        }
-                      >
-                        <Download size={14} aria-hidden="true" />
-                        <span>Download PNG</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-pill"
-                        onClick={handleRetry}
-                        disabled={retrying}
-                      >
-                        <RotateCcw size={14} aria-hidden="true" />
-                        <span>{retrying ? "Restarting…" : "Run Again"}</span>
-                      </button>
+                      {isSpectator ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() =>
+                              void handleStartNewRun({ challengeSlug: arena.slug })
+                            }
+                            disabled={retrying}
+                          >
+                            <ArrowRight size={14} aria-hidden="true" />
+                            <span>
+                              {retrying
+                                ? "Starting…"
+                                : `Try to Beat ${arena.score}/100`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-pill"
+                            onClick={() => setShowModal(true)}
+                          >
+                            <Share2 size={14} aria-hidden="true" />
+                            <span>Share Card</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => setShowModal(true)}
+                          >
+                            <Share2 size={14} aria-hidden="true" />
+                            <span>Share Verdict Card</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-pill"
+                            onClick={() =>
+                              void exportVerdictPng(
+                                {
+                                  slug: arena.slug,
+                                  hostname: arena.hostname,
+                                  score: arena.score,
+                                  verdict: resolvedVerdict,
+                                  persona: arena.persona,
+                                  fundVotes: arena.fundVotes,
+                                  passVotes: arena.passVotes,
+                                  scoreTrajectory,
+                                  sharpestQuote,
+                                  contradictionCount,
+                                  playerName: resolvedPlayerName,
+                                  challengedRun,
+                                },
+                                "x"
+                              )
+                            }
+                          >
+                            <Download size={14} aria-hidden="true" />
+                            <span>Download PNG</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-pill"
+                            onClick={() => void handleStartNewRun()}
+                            disabled={retrying}
+                          >
+                            <RotateCcw size={14} aria-hidden="true" />
+                            <span>{retrying ? "Restarting…" : "Run Again"}</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </section>
 
@@ -1093,7 +1214,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                               className="mono"
                               style={{ fontSize: 10, color: "var(--muted)" }}
                             >
-                              DEFENSE:{" "}
+                              PITCH:{" "}
                             </strong>
                             {r.founderTranscript}
                           </p>
@@ -1112,7 +1233,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                               className="mono"
                               style={{ fontSize: 10, color: "var(--ink)" }}
                             >
-                              VERDICT:{" "}
+                              JUDGE NOTE:{" "}
                             </strong>
                             {r.judgeNote}
                           </p>
@@ -1200,6 +1321,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           hasLiveView={Boolean(arena.liveViewUrl)}
           sitePreviewLatencyMs={arena.sitePreview?.latencyMs}
           hasHostClientKey={Boolean(arenaHostKey)}
+          playerName={resolvedPlayerName}
           totalCostMicroUsd={arena.totalCostMicroUsd}
           events={events}
           rounds={rounds}
@@ -1213,12 +1335,22 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           hostname={arena.hostname}
           score={arena.score}
           verdict={resolvedVerdict}
+          persona={arena.persona}
           fundVotes={arena.fundVotes}
           passVotes={arena.passVotes}
           scoreTrajectory={scoreTrajectory}
           sharpestQuote={sharpestQuote}
           contradictionCount={contradictionCount}
-          ownerName={arena.ownerName}
+          playerName={resolvedPlayerName}
+          challengedRun={challengedRun}
+          isPlayer={isPlayer}
+          authConfigured={auth.configured}
+          authAuthenticated={auth.isAuthenticated}
+          onStampProfile={() => handleStampProfile(true)}
+          onChallenge={() => {
+            setShowModal(false);
+            void handleStartNewRun({ challengeSlug: arena.slug });
+          }}
           onClose={() => setShowModal(false)}
         />
       )}

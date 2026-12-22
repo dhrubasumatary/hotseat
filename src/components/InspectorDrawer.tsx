@@ -22,6 +22,7 @@ interface InspectorDrawerProps {
   hasLiveView: boolean;
   sitePreviewLatencyMs?: number;
   hasHostClientKey: boolean;
+  playerName?: string;
   totalCostMicroUsd: number;
   events: ArenaEvent[];
   rounds: RoundStatus[];
@@ -35,6 +36,7 @@ export function InspectorDrawer({
   hasLiveView,
   sitePreviewLatencyMs,
   hasHostClientKey,
+  playerName,
   totalCostMicroUsd,
   events,
   rounds,
@@ -120,6 +122,10 @@ export function InspectorDrawer({
             <div className="thermal-row">
               <span>HOST CLIENT KEY</span>
               <span>{hasHostClientKey ? "set" : "unset"}</span>
+            </div>
+            <div className="thermal-row">
+              <span>PITCHER PROFILE</span>
+              <span>{playerName ? `${playerName} (verified)` : "guest"}</span>
             </div>
             <div className="thermal-row">
               <span>ASSEMBLYAI VOICE</span>

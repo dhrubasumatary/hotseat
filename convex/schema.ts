@@ -42,6 +42,9 @@ export default defineSchema({
     passVotes: v.number(),
     ownerId: v.optional(v.string()),
     ownerName: v.optional(v.string()),
+    playerUserId: v.optional(v.string()),
+    playerName: v.optional(v.string()),
+    challengedArenaSlug: v.optional(v.string()),
     hostClientKey: v.optional(v.string()),
     persona: v.optional(
       v.union(v.literal("vc"), v.literal("hn"), v.literal("buyer"))
@@ -51,6 +54,8 @@ export default defineSchema({
   })
     .index("by_slug", ["slug"])
     .index("by_created", ["createdAt"])
+    .index("by_player_user", ["playerUserId", "createdAt"])
+    .index("by_hostname_score", ["hostname", "score"])
     .searchIndex("search_arenas", { searchField: "hostname" }),
 
   rounds: defineTable({

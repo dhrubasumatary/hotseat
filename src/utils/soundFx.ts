@@ -18,6 +18,14 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
+export function warmAudioContext(): void {
+  try {
+    getAudioContext();
+  } catch {
+    // Ignore browsers blocking AudioContext initialization
+  }
+}
+
 function playTone(
   ctx: AudioContext,
   freq: number,
@@ -25,7 +33,8 @@ function playTone(
   durationSec: number,
   gainPeak: number,
   type: OscillatorType = "triangle",
-  endFreq?: number
+  endFreq?: number,
+  lowpassHz?: number
 ): void {
   const now = ctx.currentTime + startOffsetSec;
   const osc = ctx.createOscillator();
@@ -41,7 +50,17 @@ function playTone(
   gain.gain.setValueAtTime(0.0001, now);
   gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
-  osc.connect(gain);
+
+  if (lowpassHz) {
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(lowpassHz, now);
+    filter.Q.setValueAtTime(0.7, now);
+    osc.connect(filter);
+    filter.connect(gain);
+  } else {
+    osc.connect(gain);
+  }
   gain.connect(ctx.destination);
   osc.start(now);
   osc.stop(now + durationSec + 0.02);
@@ -52,8 +71,8 @@ export function playScoreUp(muted?: boolean): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    playTone(ctx, 523.25, 0, 0.14, 0.05, "triangle");
-    playTone(ctx, 783.99, 0.06, 0.16, 0.045, "sine");
+    playTone(ctx, 523.25, 0, 0.14, 0.048, "triangle");
+    playTone(ctx, 783.99, 0.06, 0.16, 0.042, "sine");
   } catch {
     // Ignore Web Audio errors
   }
@@ -64,7 +83,7 @@ export function playScoreDown(muted?: boolean): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    playTone(ctx, 210, 0, 0.18, 0.055, "triangle", 138);
+    playTone(ctx, 210, 0, 0.18, 0.055, "triangle", 138, 800);
   } catch {
     // Ignore Web Audio errors
   }
@@ -75,8 +94,11 @@ export function playContradiction(muted?: boolean): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    playTone(ctx, 660, 0, 0.09, 0.055, "square");
-    playTone(ctx, 520, 0.11, 0.13, 0.055, "square");
+    // Softened low-pass alert ping — crisp without harsh square buzzing
+    playTone(ctx, 640, 0, 0.095, 0.045, "triangle", undefined, 1300);
+    playTone(ctx, 640, 0, 0.095, 0.022, "sine", undefined, 1300);
+    playTone(ctx, 495, 0.11, 0.135, 0.048, "triangle", undefined, 1100);
+    playTone(ctx, 495, 0.11, 0.135, 0.024, "sine", undefined, 1100);
   } catch {
     // Ignore Web Audio errors
   }
@@ -98,8 +120,8 @@ export function playVerdict(
       playTone(ctx, 392, 0, 0.2, 0.04, "triangle");
       playTone(ctx, 440, 0.09, 0.22, 0.04, "sine");
     } else {
-      playTone(ctx, 196, 0, 0.24, 0.055, "sawtooth", 142);
-      playTone(ctx, 155.56, 0.12, 0.26, 0.045, "triangle", 118);
+      playTone(ctx, 196, 0, 0.26, 0.042, "sawtooth", 142, 620);
+      playTone(ctx, 155.56, 0.11, 0.28, 0.048, "triangle", 118, 520);
     }
   } catch {
     // Ignore Web Audio errors

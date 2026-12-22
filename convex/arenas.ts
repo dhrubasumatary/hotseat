@@ -179,12 +179,27 @@ export const getFeaturedRoast = query({
         score: arena.score,
         verdict: arena.verdict,
         persona: arena.persona ?? "vc",
+        playerName: arena.playerName ?? arena.ownerName ?? null,
         vcQuestion: round1.vcQuestion,
         vcAudioUrl,
       };
     }
 
     return null;
+  },
+});
+
+export const listMyArenas = query({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return [];
+    const limit = Math.min(args.limit ?? 30, 50);
+    return await ctx.db
+      .query("arenas")
+      .withIndex("by_player_user", (q) => q.eq("playerUserId", identity.subject))
+      .order("desc")
+      .take(limit);
   },
 });
 
@@ -198,7 +213,7 @@ export const getArenaBySlug = query({
 
     if (!arena) return null;
 
-    const [rawRounds, receipts, events] = await Promise.all([
+    const [rawRounds, receipts, events, challengedArena] = await Promise.all([
       ctx.db
         .query("rounds")
         .withIndex("by_arena", (q) => q.eq("arenaId", arena._id))
@@ -211,6 +226,12 @@ export const getArenaBySlug = query({
         .query("events")
         .withIndex("by_arena", (q) => q.eq("arenaId", arena._id))
         .collect(),
+      arena.challengedArenaSlug
+        ? ctx.db
+            .query("arenas")
+            .withIndex("by_slug", (q) => q.eq("slug", arena.challengedArenaSlug!))
+            .unique()
+        : Promise.resolve(null),
     ]);
 
     const rounds = await Promise.all(
@@ -224,11 +245,21 @@ export const getArenaBySlug = query({
         }))
     );
 
+    const challengedRun = challengedArena
+      ? {
+          slug: challengedArena.slug,
+          score: challengedArena.score,
+          playerName:
+            challengedArena.playerName ?? challengedArena.ownerName ?? null,
+        }
+      : null;
+
     return {
       arena,
       rounds,
       receipts: receipts.sort((a, b) => a.createdAt - b.createdAt),
       events: events.sort((a, b) => a.createdAt - b.createdAt),
+      challengedRun,
     };
   },
 });
@@ -240,6 +271,7 @@ export const createArena = mutation({
     persona: v.optional(
       v.union(v.literal("vc"), v.literal("hn"), v.literal("buyer"))
     ),
+    challengedArenaSlug: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const { url, hostname } = normalizeTargetUrl(args.url);
@@ -256,9 +288,21 @@ export const createArena = mutation({
       slug = generateSlug();
     }
 
+    const identity = await ctx.auth.getUserIdentity();
+    const playerUserId = identity?.subject;
+    const playerName = identity
+      ? identity.name ||
+        identity.givenName ||
+        identity.nickname ||
+        identity.email?.split("@")[0] ||
+        "Verified Pitcher"
+      : undefined;
+
     const now = Date.now();
     const hostClientKey = args.clientKey?.trim().slice(0, 64) || undefined;
     const persona = args.persona ?? "vc";
+    const challengedArenaSlug =
+      args.challengedArenaSlug?.trim().toLowerCase().slice(0, 24) || undefined;
     const arenaId = await ctx.db.insert("arenas", {
       slug,
       url,
@@ -271,6 +315,9 @@ export const createArena = mutation({
       fundVotes: 0,
       passVotes: 0,
       hostClientKey,
+      playerUserId,
+      playerName,
+      challengedArenaSlug,
       persona,
       createdAt: now,
     });
@@ -366,14 +413,15 @@ export const submitDefenseTranscript = mutation({
     roundNumber: v.number(),
     transcript: v.string(),
     inputMode: v.optional(v.union(v.literal("voice"), v.literal("text"))),
+    hostClientKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const cleanTranscript = args.transcript.trim();
     if (!cleanTranscript) {
-      throw new ConvexError("Say or type your defense before submitting.");
+      throw new ConvexError("Say or type your pitch before submitting.");
     }
     if (cleanTranscript.length > 2500) {
-      throw new ConvexError("Defense response is too long (max 2500 chars).");
+      throw new ConvexError("Pitch response is too long (max 2500 chars).");
     }
 
     const arena = await ctx.db
@@ -384,10 +432,33 @@ export const submitDefenseTranscript = mutation({
       throw new ConvexError("Arena not found.");
     }
     if (arena.status !== "live") {
-      throw new ConvexError("This arena is not currently accepting defenses.");
+      throw new ConvexError("This run is not currently accepting answers.");
     }
     if (arena.currentRound !== args.roundNumber) {
       throw new ConvexError(`Round ${args.roundNumber} is no longer active.`);
+    }
+
+    const identity = await ctx.auth.getUserIdentity();
+    const providedKey = args.hostClientKey?.trim().slice(0, 64) || undefined;
+    const boundPlayerId = arena.playerUserId ?? arena.ownerId;
+    const keyMatches = Boolean(
+      arena.hostClientKey && providedKey && providedKey === arena.hostClientKey
+    );
+
+    if (boundPlayerId) {
+      const identityMatches = Boolean(
+        identity?.subject && identity.subject === boundPlayerId
+      );
+      if (!identityMatches && !keyMatches) {
+        throw new ConvexError("Only the player pitching this run can answer.");
+      }
+    } else if (arena.hostClientKey) {
+      if (!keyMatches) {
+        throw new ConvexError("Only the player who started this pitch can answer.");
+      }
+    } else if (arena.source === "photon" && providedKey) {
+      // Lock unclaimed Photon-created runs to the first player who takes the mic
+      await ctx.db.patch(arena._id, { hostClientKey: providedKey });
     }
 
     const round = await ctx.db
@@ -444,13 +515,16 @@ export const castVote = mutation({
     if (!arena) {
       throw new ConvexError("Arena not found.");
     }
+    const identity = await ctx.auth.getUserIdentity();
+    const boundPlayerId = arena.playerUserId ?? arena.ownerId;
     const voterClientKey = args.clientKey?.trim().slice(0, 64);
     if (
-      arena.hostClientKey &&
-      voterClientKey &&
-      voterClientKey === arena.hostClientKey
+      (arena.hostClientKey &&
+        voterClientKey &&
+        voterClientKey === arena.hostClientKey) ||
+      (identity?.subject && boundPlayerId && identity.subject === boundPlayerId)
     ) {
-      throw new ConvexError("Founders cannot vote on their own pitch.");
+      throw new ConvexError("You cannot vote on your own pitch.");
     }
     await ctx.db.patch(arena._id, {
       fundVotes: arena.fundVotes + (args.choice === "fund" ? 1 : 0),
@@ -463,12 +537,13 @@ export const castVote = mutation({
   },
 });
 
-async function applyOwnerClaim(
+async function applyPlayerRunClaim(
   ctx: MutationCtx,
   slug: string,
-  ownerId: string,
-  ownerName: string
-): Promise<{ ownerId: string; ownerName: string }> {
+  playerUserId: string,
+  playerName: string,
+  hostClientKey?: string
+): Promise<{ playerUserId: string; playerName: string }> {
   const arena = await ctx.db
     .query("arenas")
     .withIndex("by_slug", (q) => q.eq("slug", slug))
@@ -476,68 +551,81 @@ async function applyOwnerClaim(
   if (!arena) {
     throw new ConvexError("Arena not found.");
   }
-  if (arena.ownerId && arena.ownerId !== ownerId) {
-    throw new ConvexError("This arena has already been claimed by another founder.");
+
+  const existingPlayerId = arena.playerUserId ?? arena.ownerId;
+  if (existingPlayerId && existingPlayerId !== playerUserId) {
+    throw new ConvexError("This run is already attached to another player profile.");
+  }
+
+  const providedKey = hostClientKey?.trim().slice(0, 64) || undefined;
+  const keyMatches = Boolean(
+    arena.hostClientKey && providedKey && arena.hostClientKey === providedKey
+  );
+  const isUnclaimedPhoton = arena.source === "photon" && !existingPlayerId;
+  const alreadyBoundToCaller = existingPlayerId === playerUserId;
+
+  if (!keyMatches && !isUnclaimedPhoton && !alreadyBoundToCaller) {
+    throw new ConvexError(
+      "Only the player who ran this pitch can attach their profile."
+    );
   }
 
   await ctx.db.patch(arena._id, {
-    ownerId,
-    ownerName,
+    playerUserId,
+    playerName,
   });
 
-  await ctx.db.insert("events", {
-    arenaId: arena._id,
-    partner: "workos",
-    message: `Founder badge verified via WorkOS AuthKit (${ownerName}).`,
-    createdAt: Date.now(),
-  });
+  if (!alreadyBoundToCaller) {
+    await ctx.db.insert("events", {
+      arenaId: arena._id,
+      partner: "workos",
+      message: `Pitcher handle verified via WorkOS AuthKit (${playerName}).`,
+      createdAt: Date.now(),
+    });
+  }
 
-  return { ownerId, ownerName };
+  return { playerUserId, playerName };
 }
 
-export const finalizeArenaClaim = internalMutation({
+export const finalizeRunClaim = internalMutation({
   args: {
     slug: v.string(),
-    ownerId: v.string(),
-    ownerName: v.string(),
+    playerUserId: v.string(),
+    playerName: v.string(),
+    hostClientKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    return applyOwnerClaim(ctx, args.slug, args.ownerId, args.ownerName);
+    return applyPlayerRunClaim(
+      ctx,
+      args.slug,
+      args.playerUserId,
+      args.playerName,
+      args.hostClientKey
+    );
   },
 });
 
-export const claimArena = mutation({
-  args: { slug: v.string() },
-  handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) {
-      throw new ConvexError("Sign in with WorkOS AuthKit to claim your Founder Badge.");
-    }
-
-    const displayName =
-      identity.name ||
-      identity.givenName ||
-      identity.nickname ||
-      identity.email ||
-      "Verified Founder";
-
-    return applyOwnerClaim(ctx, args.slug, identity.subject, displayName);
+export const claimMyRun = action({
+  args: {
+    slug: v.string(),
+    hostClientKey: v.optional(v.string()),
   },
-});
-
-export const claimArenaVerified = action({
-  args: { slug: v.string() },
-  handler: async (ctx, args): Promise<{ ownerId: string; ownerName: string }> => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ playerUserId: string; playerName: string }> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) {
-      throw new ConvexError("Sign in with WorkOS AuthKit to claim your Founder Badge.");
+      throw new ConvexError(
+        "Sign in with WorkOS AuthKit to stamp your name on this run."
+      );
     }
 
     let displayName =
       identity.name ||
       identity.givenName ||
       identity.nickname ||
-      identity.email ||
+      identity.email?.split("@")[0] ||
       "";
 
     if (!displayName && process.env.WORKOS_API_KEY) {
@@ -563,17 +651,18 @@ export const claimArenaVerified = action({
             .filter(Boolean)
             .join(" ")
             .trim();
-          displayName = fullName || user.email || "";
+          displayName = fullName || user.email?.split("@")[0] || "";
         }
       } catch {
-        // Fallback to Verified Founder if WorkOS lookup times out
+        // Fallback cleanly if WorkOS lookup times out
       }
     }
 
-    return ctx.runMutation(internal.arenas.finalizeArenaClaim, {
+    return ctx.runMutation(internal.arenas.finalizeRunClaim, {
       slug: args.slug,
-      ownerId: identity.subject,
-      ownerName: displayName || "Verified Founder",
+      playerUserId: identity.subject,
+      playerName: displayName || "Verified Pitcher",
+      hostClientKey: args.hostClientKey,
     });
   },
 });
