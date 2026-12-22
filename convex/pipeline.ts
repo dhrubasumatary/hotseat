@@ -281,6 +281,7 @@ export const scoutAndOpenArena = internalAction({
         pageHeadline,
         pageSummary,
         receipts: receiptsForLlm,
+        persona: arena.persona,
       });
 
       // Open Round 1 immediately and synthesize TTS-1.1 asynchronously
@@ -375,6 +376,7 @@ export const gradeAndNextRound = internalAction({
           priorRounds: rounds,
           supermemoryHits,
           receipts,
+          persona: arena.persona,
         }),
         storeFounderClaim(
           arena.slug,

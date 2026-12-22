@@ -86,7 +86,15 @@ export function LiveBrowserPane({
     rawBlurb.trim().toLowerCase() !== hostname.trim().toLowerCase();
 
   return (
-    <section className="rail-section" aria-label="Live site">
+    <section className="rail-section" aria-label="Website being pitched">
+      <div className="rail-heading-wrap">
+        <h3 className="rail-heading">Website Being Pitched</h3>
+        {status === "finished" && (
+          <span className="finished-note">
+            Live browser ended when pitch finished
+          </span>
+        )}
+      </div>
       <div className="site-card">
         {ogImage && !ogBroken && (
           <img

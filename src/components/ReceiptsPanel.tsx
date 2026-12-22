@@ -1,5 +1,5 @@
 import { AlertTriangle, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 interface ReceiptRow {
   _id: string;
@@ -82,8 +82,19 @@ export function ReceiptsPanel({
     return items;
   }, [receipts, rounds]);
 
-  const hasContradictions = contradictions.length > 0;
-  const currentTab = hasContradictions ? activeTab : "receipts";
+  const prevContradictionCountRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (prevContradictionCountRef.current === null) {
+      prevContradictionCountRef.current = contradictions.length;
+      return;
+    }
+    if (contradictions.length > prevContradictionCountRef.current) {
+      setActiveTab("contradictions");
+    }
+    prevContradictionCountRef.current = contradictions.length;
+  }, [contradictions.length]);
+
+  const currentTab = activeTab;
 
   const totalVotes = fundVotes + passVotes;
   const fundPct = totalVotes > 0 ? Math.round((fundVotes / totalVotes) * 100) : 50;
@@ -91,31 +102,36 @@ export function ReceiptsPanel({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-      <section className="rail-section" aria-label="Evidence">
-        {hasContradictions && (
-          <div className="evidence-tabs" role="tablist" aria-label="Evidence views">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={currentTab === "receipts"}
-              className={`evidence-tab ${currentTab === "receipts" ? "active" : ""}`}
-              onClick={() => setActiveTab("receipts")}
-            >
-              Receipts{marketReceipts.length > 0 ? ` (${marketReceipts.length})` : ""}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={currentTab === "contradictions"}
-              className={`evidence-tab ${
-                currentTab === "contradictions" ? "active" : ""
-              }`}
-              onClick={() => setActiveTab("contradictions")}
-            >
-              Contradictions ({contradictions.length})
-            </button>
-          </div>
-        )}
+      <section className="rail-section" aria-label="What the AI found">
+        <div className="rail-heading-wrap">
+          <h3 className="rail-heading">What the AI Found</h3>
+          <p className="rail-subhead">
+            Public reviews &amp; facts used to challenge you
+          </p>
+        </div>
+
+        <div className="evidence-tabs" role="tablist" aria-label="Evidence views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={currentTab === "receipts"}
+            className={`evidence-tab ${currentTab === "receipts" ? "active" : ""}`}
+            onClick={() => setActiveTab("receipts")}
+          >
+            Facts{marketReceipts.length > 0 ? ` (${marketReceipts.length})` : ""}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={currentTab === "contradictions"}
+            className={`evidence-tab ${
+              currentTab === "contradictions" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("contradictions")}
+          >
+            Contradictions ({contradictions.length})
+          </button>
+        </div>
 
         {currentTab === "receipts" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -142,12 +158,13 @@ export function ReceiptsPanel({
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
-                          gap: 3,
+                          gap: 4,
                           fontSize: 11,
                           color: "var(--muted)",
                           flexShrink: 0,
                         }}
                       >
+                        <span>Source</span>
                         <ExternalLink size={11} aria-hidden="true" />
                       </a>
                     )}
@@ -186,13 +203,25 @@ export function ReceiptsPanel({
                 <p className="evidence-quote">{item.detail}</p>
               </div>
             ))}
+            {contradictions.length === 0 && (
+              <div className="evidence-row">
+                <p className="evidence-quote" style={{ color: "var(--muted)" }}>
+                  No contradictions caught yet. If the founder reverses an earlier claim, it appears here.
+                </p>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      <section className="crowd-bar" aria-label="Audience verdict">
+      <section className="crowd-bar" aria-label="Audience vote">
         <div className="crowd-header">
-          <span>Audience</span>
+          <div>
+            <span style={{ color: "var(--ink)", fontWeight: 600 }}>Audience Vote</span>
+            <span style={{ display: "block", fontSize: 11, color: "var(--ink-muted)" }}>
+              Would you invest?
+            </span>
+          </div>
           <span className="mono tabular">
             {fundVotes} Fund · {passVotes} Pass
           </span>

@@ -10,7 +10,14 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../../convex/_generated/api";
 import { useVoiceDefense } from "../hooks/useVoiceDefense";
 
@@ -27,23 +34,47 @@ export interface RoundRow {
   supermemoryStatus?: "indexed" | "queued" | "failed";
 }
 
+export interface VoiceDeskHandle {
+  playActiveRoundAudio: () => void;
+}
+
 interface VoiceDeskProps {
   slug: string;
   status: "scouting" | "live" | "finished" | "error";
   currentRound: number;
   rounds: RoundRow[];
   isSpectator?: boolean;
+  isBeatActive?: boolean;
+  authConfigured?: boolean;
+  muted?: boolean;
+  onToggleMute?: () => void;
+  persona?: "vc" | "hn" | "buyer";
   onRequestClaim?: () => void;
 }
 
-export function VoiceDesk({
-  slug,
-  status,
-  currentRound,
-  rounds,
-  isSpectator = false,
-  onRequestClaim,
-}: VoiceDeskProps) {
+const PERSONA_BADGES: Record<"vc" | "hn" | "buyer", string> = {
+  vc: "Tier-1 VC",
+  hn: "Brutal HN Critic",
+  buyer: "Enterprise Buyer",
+};
+
+export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
+  function VoiceDesk(
+    {
+      slug,
+      status,
+      currentRound,
+      rounds,
+      isSpectator = false,
+      isBeatActive = false,
+      authConfigured = false,
+      muted: controlledMuted,
+      onToggleMute,
+      persona = "vc",
+      onRequestClaim,
+    },
+    ref
+  ) {
   const submitDefense = useMutation(api.arenas.submitDefenseTranscript);
 
   const [typedMode, setTypedMode] = useState(false);
@@ -51,7 +82,8 @@ export function VoiceDesk({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
-  const [muted, setMuted] = useState(false);
+  const [localMuted, setLocalMuted] = useState(false);
+  const muted = controlledMuted ?? localMuted;
   const [vcSpeaking, setVcSpeaking] = useState(false);
   const [speechSynthActive, setSpeechSynthActive] = useState(false);
   const [audioDuration, setAudioDuration] = useState(0);
@@ -222,10 +254,10 @@ export function VoiceDesk({
     };
   }, [cancelAllVcAudio]);
 
-  // Auto-play VC audio once when a live round has audio (handles async null -> URL)
+  // Auto-play VC audio once when a live round has audio (waits until Verdict Beat closes)
   const activeAudioUrl = activeRound?.vcAudioUrl ?? null;
   useEffect(() => {
-    if (!activeRound || muted || status !== "live") return;
+    if (!activeRound || muted || status !== "live" || isBeatActive) return;
     if (playedRoundsRef.current.has(activeRound.roundNumber)) return;
     if (activeRound.founderTranscript) return;
     if (!activeAudioUrl || !audioRef.current) return;
@@ -251,7 +283,42 @@ export function VoiceDesk({
           setAudioError("Could not auto-play voice clip. Tap Play to listen.");
         }
       });
-  }, [activeRound, activeAudioUrl, muted, status]);
+  }, [activeRound, activeAudioUrl, muted, status, isBeatActive]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      playActiveRoundAudio: () => {
+        if (muted || status !== "live") return;
+        const round =
+          rounds.find((r) => r.roundNumber === currentRound) ??
+          rounds[rounds.length - 1];
+        if (!round || round.founderTranscript || !round.vcAudioUrl || !audioRef.current) {
+          return;
+        }
+        playedRoundsRef.current.add(round.roundNumber);
+        const audio = audioRef.current;
+        if (audio.getAttribute("src") !== round.vcAudioUrl) {
+          audio.setAttribute("src", round.vcAudioUrl);
+        }
+        audio
+          .play()
+          .then(() => {
+            setVcSpeaking(true);
+            setAutoplayBlocked(false);
+            setAudioError(null);
+          })
+          .catch((err: unknown) => {
+            setVcSpeaking(false);
+            const name = (err as { name?: string })?.name;
+            if (name === "NotAllowedError") {
+              setAutoplayBlocked(true);
+            }
+          });
+      },
+    }),
+    [currentRound, muted, rounds, status]
+  );
 
   const speakWithBrowserFallback = useCallback((text: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -611,8 +678,21 @@ export function VoiceDesk({
       {activeRound && (
         <>
           <div className="whisper-line">
-            Round {activeRound.roundNumber} of 3
-            {activeRound.targetWeakness ? ` · ${activeRound.targetWeakness}` : ""}
+            <span>
+              {isSpectator
+                ? `Round ${activeRound.roundNumber} of 3`
+                : `Your turn · Round ${activeRound.roundNumber} of 3`}
+            </span>
+            {persona !== "vc" && (
+              <span className="pill" style={{ padding: "2px 9px", fontSize: 11 }}>
+                {PERSONA_BADGES[persona]}
+              </span>
+            )}
+            {activeRound.targetWeakness && (
+              <span className="verdict-topic-tag">
+                Topic: {activeRound.targetWeakness}
+              </span>
+            )}
           </div>
 
           <h2 className="vc-hero-question">“{activeRound.vcQuestion}”</h2>
@@ -651,13 +731,15 @@ export function VoiceDesk({
               aria-label={muted ? "Unmute VC voice" : "Mute VC voice"}
               title={muted ? "Unmute VC voice" : "Mute VC voice"}
               onClick={() => {
-                setMuted((m) => {
-                  const next = !m;
-                  if (next) {
-                    cancelAllVcAudio();
-                  }
-                  return next;
-                });
+                const next = !muted;
+                if (next) {
+                  cancelAllVcAudio();
+                }
+                if (onToggleMute) {
+                  onToggleMute();
+                } else {
+                  setLocalMuted(next);
+                }
               }}
               style={{
                 background: "transparent",
@@ -693,14 +775,16 @@ export function VoiceDesk({
                   <p className="live-caption">{activeRound.founderTranscript}</p>
                 )}
                 <div className="spectator-voice-note">
-                  <span>Watching live</span>
-                  <button
-                    type="button"
-                    className="claim-mic-link"
-                    onClick={() => onRequestClaim?.()}
-                  >
-                    I&apos;m the founder — take the mic
-                  </button>
+                  <span>Audience mode — vote Fund or Pass</span>
+                  {authConfigured && (
+                    <button
+                      type="button"
+                      className="claim-mic-link"
+                      onClick={() => onRequestClaim?.()}
+                    >
+                      Own this site? Verify to answer
+                    </button>
+                  )}
                 </div>
               </>
             ) : status === "live" ? (
@@ -750,10 +834,16 @@ export function VoiceDesk({
                     ) : (
                       <>
                         <Mic size={18} aria-hidden="true" />
-                        Speak Defense
+                        Tap to Answer
                       </>
                     )}
                   </button>
+
+                  {!voice.isRecording && !voice.isConnecting && !activeCaptionText && (
+                    <span className="ptt-hint">
+                      Tap or press Space · auto-sends after 2s pause
+                    </span>
+                  )}
 
                   {activeCaptionText && (
                     <p className="live-caption">{activeCaptionText}</p>
@@ -845,7 +935,7 @@ export function VoiceDesk({
                           );
                         }
                       }}
-                      placeholder="Type your defense — metrics, moat, pricing, retention…"
+                      placeholder="Type your answer (why customers pay, what makes you different)…"
                       autoFocus
                     />
                     <button
@@ -856,6 +946,8 @@ export function VoiceDesk({
                       Send →
                     </button>
                   </form>
+
+                  <span className="type-hint">⌘/Ctrl+Enter to send</span>
 
                   {submitError && (
                     <div role="alert" className="voice-error">
@@ -884,4 +976,5 @@ export function VoiceDesk({
       )}
     </section>
   );
-}
+  }
+);

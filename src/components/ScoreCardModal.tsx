@@ -1,7 +1,7 @@
 import { Check, Copy, Download, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
-interface ScoreCardModalProps {
+export interface VerdictExportParams {
   slug: string;
   hostname: string;
   score: number;
@@ -12,7 +12,201 @@ interface ScoreCardModalProps {
   sharpestQuote?: string;
   contradictionCount: number;
   ownerName?: string;
+}
+
+interface ScoreCardModalProps extends VerdictExportParams {
   onClose: () => void;
+}
+
+function getArtifactHeader(verdict: "funded" | "on_the_fence" | "cooked"): string {
+  if (verdict === "funded") return "Term Sheet";
+  if (verdict === "on_the_fence") return "Diligence Memo";
+  return "Hard Pass Memo";
+}
+
+export async function exportVerdictPng(
+  params: VerdictExportParams
+): Promise<void> {
+  if ("fonts" in document) {
+    await Promise.allSettled([
+      document.fonts.load('700 18px "Space Grotesk"'),
+      document.fonts.load('600 44px "Space Grotesk"'),
+      document.fonts.load('500 22px "Space Grotesk"'),
+      document.fonts.load('700 120px "JetBrains Mono"'),
+      document.fonts.load('500 16px "JetBrains Mono"'),
+    ]);
+    await document.fonts.ready;
+  }
+
+  const width = 1200;
+  const height = 630;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const verdictLabel =
+    params.verdict === "funded"
+      ? "Funded"
+      : params.verdict === "on_the_fence"
+      ? "On the Fence"
+      : "Cooked";
+
+  const artifactHeader = getArtifactHeader(params.verdict).toUpperCase();
+  const scorePathText =
+    params.scoreTrajectory.length > 0
+      ? params.scoreTrajectory.join(" → ")
+      : String(params.score);
+
+  const accent =
+    params.verdict === "funded"
+      ? {
+          hex: "#10B981",
+          glow: "rgba(16, 185, 129, 0.24)",
+          soft: "rgba(16, 185, 129, 0.16)",
+          wash: "rgba(16, 185, 129, 0.08)",
+        }
+      : params.verdict === "on_the_fence"
+      ? {
+          hex: "#F59E0B",
+          glow: "rgba(245, 158, 11, 0.24)",
+          soft: "rgba(245, 158, 11, 0.16)",
+          wash: "rgba(245, 158, 11, 0.08)",
+        }
+      : {
+          hex: "#FF3B30",
+          glow: "rgba(255, 59, 48, 0.26)",
+          soft: "rgba(255, 59, 48, 0.16)",
+          wash: "rgba(255, 59, 48, 0.08)",
+        };
+
+  const baseGrad = ctx.createLinearGradient(0, 0, width, height);
+  baseGrad.addColorStop(0, "#09090B");
+  baseGrad.addColorStop(0.55, "#0D0D11");
+  baseGrad.addColorStop(1, "#111114");
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  const tintGrad = ctx.createLinearGradient(0, height * 0.2, width, height);
+  tintGrad.addColorStop(0, "rgba(9, 9, 11, 0)");
+  tintGrad.addColorStop(1, accent.wash);
+  ctx.fillStyle = tintGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  const radial = ctx.createRadialGradient(
+    width / 2,
+    265,
+    24,
+    width / 2,
+    265,
+    420
+  );
+  radial.addColorStop(0, accent.glow);
+  radial.addColorStop(1, "rgba(9, 9, 11, 0)");
+  ctx.fillStyle = radial;
+  ctx.fillRect(0, 0, width, height);
+
+  // Top brand mark + artifact memo header
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#8C8C96";
+  ctx.font = '700 16px "Space Grotesk", sans-serif';
+  ctx.fillText(`HOTSEAT · ${artifactHeader}`, 64, 64);
+
+  if (params.ownerName) {
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#A1A1AA";
+    ctx.font = '500 15px "JetBrains Mono", monospace';
+    ctx.fillText(`Verified founder · ${params.ownerName}`, width - 64, 64);
+  }
+
+  // Centered startup domain
+  ctx.textAlign = "center";
+  let domainFontSize = 42;
+  ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
+  while (domainFontSize > 26 && ctx.measureText(params.hostname).width > 980) {
+    domainFontSize -= 2;
+    ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
+  }
+  ctx.fillStyle = "#FAFAFA";
+  ctx.fillText(params.hostname, width / 2, 138);
+
+  // Giant centered tabular score with /100 suffix
+  ctx.fillStyle = "#FAFAFA";
+  ctx.font = '700 120px "JetBrains Mono", monospace';
+  const mainScoreText = String(params.score);
+  const mainScoreW = ctx.measureText(mainScoreText).width;
+  ctx.font = '500 44px "JetBrains Mono", monospace';
+  const suffixText = "/100";
+  const suffixW = ctx.measureText(suffixText).width;
+  const totalW = mainScoreW + suffixW + 6;
+  const scoreStartX = (width - totalW) / 2;
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#FAFAFA";
+  ctx.font = '700 120px "JetBrains Mono", monospace';
+  ctx.fillText(mainScoreText, scoreStartX, 278);
+
+  ctx.fillStyle = "#71717A";
+  ctx.font = '500 44px "JetBrains Mono", monospace';
+  ctx.fillText(suffixText, scoreStartX + mainScoreW + 6, 278);
+  ctx.textAlign = "center";
+
+  // Verdict pill beneath score
+  ctx.font = '600 19px "Space Grotesk", sans-serif';
+  const pillLabelWidth = ctx.measureText(verdictLabel).width;
+  const pillW = Math.max(128, pillLabelWidth + 48);
+  const pillH = 40;
+  const pillX = (width - pillW) / 2;
+  const pillY = 308;
+
+  ctx.fillStyle = accent.soft;
+  drawRoundedPill(ctx, pillX, pillY, pillW, pillH);
+  ctx.fill();
+
+  ctx.fillStyle = accent.hex;
+  ctx.textBaseline = "middle";
+  ctx.fillText(verdictLabel, width / 2, pillY + pillH / 2 + 1);
+  ctx.textBaseline = "alphabetic";
+
+  // Single sharpest VC quote
+  if (params.sharpestQuote && params.sharpestQuote.trim()) {
+    ctx.fillStyle = "#D4D4D8";
+    ctx.font = '500 22px "Space Grotesk", sans-serif';
+    const lines = wrapLines(ctx, `“${params.sharpestQuote.trim()}”`, 940, 2);
+    const startY = lines.length === 1 ? 438 : 422;
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, width / 2, startY + idx * 34);
+    });
+  }
+
+  // Subtle hairline divider above footer metadata
+  ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.fillRect(64, 524, width - 128, 1);
+
+  // Clean bottom metadata
+  const metaParts = [
+    `${params.fundVotes} Fund · ${params.passVotes} Pass`,
+    `Round scores: ${scorePathText}`,
+  ];
+  if (params.contradictionCount > 0) {
+    metaParts.push(
+      `${params.contradictionCount} caught claim${
+        params.contradictionCount === 1 ? "" : "s"
+      }`
+    );
+  }
+  ctx.fillStyle = "#A1A1AA";
+  ctx.font = '500 16px "JetBrains Mono", monospace';
+  ctx.fillText(metaParts.join("  ·  "), width / 2, 570);
+
+  const safeHost = params.hostname.replace(/[^a-zA-Z0-9.-]/g, "-");
+  const safeSlug = params.slug.replace(/[^a-zA-Z0-9_-]/g, "-");
+  const link = document.createElement("a");
+  link.download = `hotseat-${safeHost}-${safeSlug}.png`;
+  link.href = canvas.toDataURL("image/png");
+  link.click();
 }
 
 function wrapLines(
@@ -108,6 +302,7 @@ export function ScoreCardModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  const artifactHeader = getArtifactHeader(verdict);
   const verdictLabel =
     verdict === "funded"
       ? "Funded"
@@ -134,143 +329,18 @@ export function ScoreCardModal({
     if (exporting) return;
     setExporting(true);
     try {
-      if ("fonts" in document) {
-        await Promise.allSettled([
-          document.fonts.load('700 18px "Space Grotesk"'),
-          document.fonts.load('600 44px "Space Grotesk"'),
-          document.fonts.load('500 22px "Space Grotesk"'),
-          document.fonts.load('700 132px "JetBrains Mono"'),
-          document.fonts.load('500 16px "JetBrains Mono"'),
-        ]);
-        await document.fonts.ready;
-      }
-
-      const width = 1200;
-      const height = 630;
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      const accent =
-        verdict === "funded"
-          ? { hex: "#10B981", glow: "rgba(16, 185, 129, 0.24)", soft: "rgba(16, 185, 129, 0.16)", wash: "rgba(16, 185, 129, 0.08)" }
-          : verdict === "on_the_fence"
-          ? { hex: "#F59E0B", glow: "rgba(245, 158, 11, 0.24)", soft: "rgba(245, 158, 11, 0.16)", wash: "rgba(245, 158, 11, 0.08)" }
-          : { hex: "#FF3B30", glow: "rgba(255, 59, 48, 0.26)", soft: "rgba(255, 59, 48, 0.16)", wash: "rgba(255, 59, 48, 0.08)" };
-
-      // Full-bleed dark-to-verdict linear wash
-      const baseGrad = ctx.createLinearGradient(0, 0, width, height);
-      baseGrad.addColorStop(0, "#09090B");
-      baseGrad.addColorStop(0.55, "#0D0D11");
-      baseGrad.addColorStop(1, "#111114");
-      ctx.fillStyle = baseGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      // Soft bottom-right verdict linear wash
-      const tintGrad = ctx.createLinearGradient(0, height * 0.2, width, height);
-      tintGrad.addColorStop(0, "rgba(9, 9, 11, 0)");
-      tintGrad.addColorStop(1, accent.wash);
-      ctx.fillStyle = tintGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      // Centered radial glow behind the score
-      const radial = ctx.createRadialGradient(
-        width / 2,
-        265,
-        24,
-        width / 2,
-        265,
-        420
-      );
-      radial.addColorStop(0, accent.glow);
-      radial.addColorStop(1, "rgba(9, 9, 11, 0)");
-      ctx.fillStyle = radial;
-      ctx.fillRect(0, 0, width, height);
-
-      // Top brand mark
-      ctx.textBaseline = "alphabetic";
-      ctx.textAlign = "left";
-      ctx.fillStyle = "#8C8C96";
-      ctx.font = '700 16px "Space Grotesk", sans-serif';
-      ctx.fillText("HOTSEAT", 64, 64);
-
-      if (ownerName) {
-        ctx.textAlign = "right";
-        ctx.fillStyle = "#A1A1AA";
-        ctx.font = '500 15px "JetBrains Mono", monospace';
-        ctx.fillText(`Verified founder · ${ownerName}`, width - 64, 64);
-      }
-
-      // Centered startup domain
-      ctx.textAlign = "center";
-      let domainFontSize = 42;
-      ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
-      while (domainFontSize > 26 && ctx.measureText(hostname).width > 980) {
-        domainFontSize -= 2;
-        ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
-      }
-      ctx.fillStyle = "#FAFAFA";
-      ctx.fillText(hostname, width / 2, 138);
-
-      // Giant centered tabular score
-      ctx.fillStyle = "#FAFAFA";
-      ctx.font = '700 132px "JetBrains Mono", monospace';
-      ctx.fillText(String(score), width / 2, 282);
-
-      // Verdict pill beneath score
-      ctx.font = '600 19px "Space Grotesk", sans-serif';
-      const pillLabelWidth = ctx.measureText(verdictLabel).width;
-      const pillW = Math.max(128, pillLabelWidth + 48);
-      const pillH = 40;
-      const pillX = (width - pillW) / 2;
-      const pillY = 308;
-
-      ctx.fillStyle = accent.soft;
-      drawRoundedPill(ctx, pillX, pillY, pillW, pillH);
-      ctx.fill();
-
-      ctx.fillStyle = accent.hex;
-      ctx.textBaseline = "middle";
-      ctx.fillText(verdictLabel, width / 2, pillY + pillH / 2 + 1);
-      ctx.textBaseline = "alphabetic";
-
-      // Single sharpest VC quote
-      if (sharpestQuote && sharpestQuote.trim()) {
-        ctx.fillStyle = "#D4D4D8";
-        ctx.font = '500 22px "Space Grotesk", sans-serif';
-        const lines = wrapLines(ctx, `“${sharpestQuote.trim()}”`, 940, 2);
-        const startY = lines.length === 1 ? 438 : 422;
-        lines.forEach((line, idx) => {
-          ctx.fillText(line, width / 2, startY + idx * 34);
-        });
-      }
-
-      // Subtle hairline divider above footer metadata
-      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-      ctx.fillRect(64, 524, width - 128, 1);
-
-      // Clean bottom metadata
-      const metaParts = [
-        `${fundVotes} Fund · ${passVotes} Pass`,
-        `Score path: ${scorePathText}`,
-      ];
-      if (contradictionCount > 0) {
-        metaParts.push(
-          `${contradictionCount} caught claim${contradictionCount === 1 ? "" : "s"}`
-        );
-      }
-      ctx.fillStyle = "#A1A1AA";
-      ctx.font = '500 16px "JetBrains Mono", monospace';
-      ctx.fillText(metaParts.join("  ·  "), width / 2, 570);
-
-      const safeHost = hostname.replace(/[^a-zA-Z0-9.-]/g, "-");
-      const safeSlug = slug.replace(/[^a-zA-Z0-9_-]/g, "-");
-      const link = document.createElement("a");
-      link.download = `hotseat-${safeHost}-${safeSlug}.png`;
-      link.href = canvas.toDataURL("image/png");
-      link.click();
+      await exportVerdictPng({
+        slug,
+        hostname,
+        score,
+        verdict,
+        fundVotes,
+        passVotes,
+        scoreTrajectory,
+        sharpestQuote,
+        contradictionCount,
+        ownerName,
+      });
     } finally {
       setExporting(false);
     }
@@ -289,7 +359,7 @@ export function ScoreCardModal({
       <div className="modal-sheet scorecard-sheet">
         <div className="scorecard-topbar">
           <span className="scorecard-brand" translate="no">
-            HOTSEAT
+            HOTSEAT · {artifactHeader}
           </span>
           <button
             type="button"
@@ -305,10 +375,13 @@ export function ScoreCardModal({
           <h2 id="scorecard-title" className="scorecard-domain" translate="no">
             {hostname}
           </h2>
-          <div className="scorecard-score">{score}</div>
+          <div className="scorecard-score">
+            {score}
+            <span className="scorecard-score-denom">/100</span>
+          </div>
           <span className={`pill ${verdict}`}>{verdictLabel}</span>
           <div className="scorecard-path">
-            <span>Score path</span>
+            <span>Round scores:</span>
             <span className="mono" style={{ color: "var(--ink-secondary)" }}>
               {scorePathText}
             </span>

@@ -24,8 +24,14 @@ import { useOptionalAuth } from "../auth/AuthBridge";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { LiveBrowserPane } from "./LiveBrowserPane";
 import { ReceiptsPanel } from "./ReceiptsPanel";
-import { ScoreCardModal } from "./ScoreCardModal";
-import { VoiceDesk } from "./VoiceDesk";
+import { ScoreCardModal, exportVerdictPng } from "./ScoreCardModal";
+import { VoiceDesk, type VoiceDeskHandle } from "./VoiceDesk";
+import {
+  playContradiction,
+  playScoreDown,
+  playScoreUp,
+  playVerdict,
+} from "../utils/soundFx";
 
 interface ArenaProps {
   slug: string;
@@ -56,126 +62,39 @@ function getClientKey(): string | null {
   }
 }
 
-function wrapLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  maxLines: number
-): string[] {
-  const words = text.trim().split(/\s+/);
-  const lines: string[] = [];
-  let current = "";
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      if (current) lines.push(current);
-      current = word;
-      if (lines.length >= maxLines) break;
+function findBestPriorRound<
+  T extends { roundNumber: number; founderTranscript?: string }
+>(rounds: T[], targetRoundNumber: number, contradictionFlag?: string): T | undefined {
+  const candidates = rounds.filter(
+    (r) => r.roundNumber < targetRoundNumber && Boolean(r.founderTranscript)
+  );
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1 || !contradictionFlag) {
+    return candidates[candidates.length - 1];
+  }
+  const flagTokens = new Set(
+    contradictionFlag
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4)
+  );
+  let best = candidates[candidates.length - 1];
+  let bestScore = -1;
+  for (const c of candidates) {
+    const words = (c.founderTranscript || "")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4);
+    let overlap = 0;
+    for (const w of words) {
+      if (flagTokens.has(w)) overlap += 1;
+    }
+    if (overlap >= bestScore) {
+      bestScore = overlap;
+      best = c;
     }
   }
-  if (current && lines.length < maxLines) {
-    lines.push(current);
-  }
-  if (
-    lines.length === maxLines &&
-    words.join(" ").length > lines.join(" ").length
-  ) {
-    lines[maxLines - 1] = `${lines[maxLines - 1].replace(/[.,;:\s]+$/, "")}…`;
-  }
-  return lines;
-}
-
-function exportVerdictPng(params: {
-  slug: string;
-  hostname: string;
-  score: number;
-  verdict: "funded" | "on_the_fence" | "cooked";
-  fundVotes: number;
-  passVotes: number;
-  scoreTrajectory: number[];
-  sharpestQuote?: string;
-  contradictionCount: number;
-  ownerName?: string;
-}) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1200;
-  canvas.height = 630;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  ctx.fillStyle = "#0B0C0E";
-  ctx.fillRect(0, 0, 1200, 630);
-
-  ctx.strokeStyle = "#242830";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(24, 24, 1152, 582);
-
-  const accent =
-    params.verdict === "funded"
-      ? "#10B981"
-      : params.verdict === "on_the_fence"
-      ? "#F59E0B"
-      : "#FF3B30";
-
-  const verdictLabel =
-    params.verdict === "funded"
-      ? "FUNDED"
-      : params.verdict === "on_the_fence"
-      ? "ON THE FENCE"
-      : "COOKED";
-
-  ctx.fillStyle = accent;
-  ctx.fillRect(24, 24, 1152, 8);
-
-  ctx.fillStyle = "#8B92A0";
-  ctx.font = "bold 20px monospace";
-  ctx.fillText(
-    `HOTSEAT // OFFICIAL PITCH VERDICT  ·  ARENA ${params.slug.toUpperCase()}`,
-    64,
-    86
-  );
-
-  ctx.fillStyle = "#F4F5F7";
-  ctx.font = "bold 54px sans-serif";
-  ctx.fillText(params.hostname, 64, 158);
-
-  ctx.fillStyle = accent;
-  ctx.font = "bold 104px monospace";
-  ctx.fillText(`${params.score}/100`, 64, 276);
-
-  ctx.fillStyle = accent;
-  ctx.font = "bold 30px monospace";
-  ctx.fillText(`VERDICT: ${verdictLabel}`, 64, 330);
-
-  ctx.fillStyle = "#8B92A0";
-  ctx.font = "20px monospace";
-  ctx.fillText(`SCORE PATH: ${params.scoreTrajectory.join(" → ")}`, 64, 368);
-
-  if (params.sharpestQuote) {
-    ctx.fillStyle = "#D1D5DB";
-    ctx.font = "24px sans-serif";
-    const lines = wrapLines(ctx, `“${params.sharpestQuote}”`, 1060, 3);
-    lines.forEach((line, idx) => {
-      ctx.fillText(line, 64, 424 + idx * 34);
-    });
-  }
-
-  ctx.fillStyle = "#8B92A0";
-  ctx.font = "19px monospace";
-  ctx.fillText(
-    `AUDIENCE: ${params.fundVotes} FUND · ${params.passVotes} PASS  ·  CAUGHT CLAIMS: ${
-      params.contradictionCount
-    }${params.ownerName ? `  ·  VERIFIED: ${params.ownerName}` : ""}`,
-    64,
-    556
-  );
-
-  const link = document.createElement("a");
-  link.download = `hotseat-${params.hostname}-${params.slug}.png`;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
+  return best;
 }
 
 export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
@@ -200,13 +119,20 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const [retrying, setRetrying] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [verdictBeat, setVerdictBeat] = useState<VerdictBeatState | null>(null);
+  const [muted, setMuted] = useState(false);
 
   const prevScoreRef = useRef<number | null>(null);
   const prevStatusRef = useRef<string | null>(null);
   const prevRoundRef = useRef<number | null>(null);
+  const mutedRef = useRef(muted);
   const seenJudgedRoundsRef = useRef<Set<number>>(new Set());
   const autoClaimStartedRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const voiceDeskRef = useRef<VoiceDeskHandle | null>(null);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   const arena = data?.arena;
   const rounds = data?.rounds ?? [];
@@ -312,18 +238,25 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           : undefined);
 
       if (targetRound && targetRound.judgeNote) {
-        const priorRound =
-          rounds.find(
-            (r) =>
-              r.roundNumber === 1 &&
-              r.roundNumber < targetRound.roundNumber &&
-              Boolean(r.founderTranscript)
-          ) ??
-          rounds.find(
-            (r) =>
-              r.roundNumber < targetRound.roundNumber &&
-              Boolean(r.founderTranscript)
-          );
+        const priorRound = findBestPriorRound(
+          rounds,
+          targetRound.roundNumber,
+          targetRound.contradictionFlag
+        );
+
+        if (targetRound.contradictionFlag) {
+          playContradiction(mutedRef.current);
+        } else if ((targetRound.scoreDelta ?? 0) > 0) {
+          playScoreUp(mutedRef.current);
+        } else if ((targetRound.scoreDelta ?? 0) < 0) {
+          playScoreDown(mutedRef.current);
+        }
+
+        if (arena.status === "finished" && arena.verdict) {
+          window.setTimeout(() => {
+            playVerdict(arena.verdict!, mutedRef.current);
+          }, 260);
+        }
 
         setVerdictBeat({
           roundNumber: targetRound.roundNumber,
@@ -344,13 +277,22 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     prevRoundRef.current = arena.currentRound;
   }, [arena, rounds]);
 
-  // Auto-advance Verdict Beat after 3.5 seconds
+  // Auto-advance Verdict Beat after 4s unless a contradiction is caught (require Continue click)
   const beatRoundNumber = verdictBeat?.roundNumber ?? null;
+  const beatHasContradiction = Boolean(verdictBeat?.contradictionFlag);
   useEffect(() => {
-    if (beatRoundNumber === null) return;
-    const id = window.setTimeout(() => setVerdictBeat(null), 3500);
+    if (beatRoundNumber === null || beatHasContradiction) return;
+    const id = window.setTimeout(() => setVerdictBeat(null), 4000);
     return () => window.clearTimeout(id);
-  }, [beatRoundNumber]);
+  }, [beatRoundNumber, beatHasContradiction]);
+
+  const handleDismissVerdictBeat = () => {
+    setVerdictBeat(null);
+    // Invoke synchronously inside the Continue click gesture so browsers allow Round N+1 audio
+    if (arena?.status === "live") {
+      voiceDeskRef.current?.playActiveRoundAudio();
+    }
+  };
 
   const handleCopyLink = async () => {
     try {
@@ -391,6 +333,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       const res = await createArena({
         url: arena.url,
         clientKey: myClientKey ?? "anon",
+        persona: arena.persona,
       });
       onOpenArena(res.slug);
     } catch (err) {
@@ -639,10 +582,16 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           </div>
         )}
 
+        {!beatHasContradiction && (
+          <div className="beat-countdown-track" aria-hidden="true">
+            <div className="beat-countdown-fill" />
+          </div>
+        )}
+
         <button
           type="button"
           className="btn-pill"
-          onClick={() => setVerdictBeat(null)}
+          onClick={handleDismissVerdictBeat}
         >
           <span>Continue</span>
           <ArrowRight size={14} aria-hidden="true" />
@@ -700,41 +649,70 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               );
             })}
           </div>
+          <span className="round-inline-label">
+            {arena.status === "finished"
+              ? "Done"
+              : arena.status === "scouting"
+              ? "Round 1/3"
+              : `Round ${Math.min(3, Math.max(1, arena.currentRound))}/3`}
+          </span>
         </div>
 
         <div className="topbar-right">
           <div
-            className="score-readout"
+            className="score-stack"
             aria-live="polite"
             aria-label={`Score ${arena.score} out of 100`}
           >
-            <span className="tabular">{arena.score}</span>
-            {scoreDeltaFlash && (
+            <div className="score-readout">
+              <span className="score-label">SCORE</span>
+              <span className="tabular">{arena.score}/100</span>
+              {scoreDeltaFlash && (
+                <span
+                  key={scoreDeltaFlash.key}
+                  className={`score-delta-flash ${
+                    scoreDeltaFlash.delta >= 0 ? "pos" : "neg"
+                  }`}
+                >
+                  {scoreDeltaFlash.delta >= 0
+                    ? `+${scoreDeltaFlash.delta}`
+                    : scoreDeltaFlash.delta}
+                </span>
+              )}
+            </div>
+            <div
+              className="score-threshold-bar hide-mobile"
+              title="45+ On the Fence · 70+ Funded"
+              aria-hidden="true"
+            >
               <span
-                key={scoreDeltaFlash.key}
-                className={`score-delta-flash ${
-                  scoreDeltaFlash.delta >= 0 ? "pos" : "neg"
+                className={`score-threshold-fill ${
+                  arena.score >= 70
+                    ? "funded"
+                    : arena.score >= 45
+                    ? "on_the_fence"
+                    : "cooked"
                 }`}
-              >
-                {scoreDeltaFlash.delta >= 0
-                  ? `+${scoreDeltaFlash.delta}`
-                  : scoreDeltaFlash.delta}
-              </span>
-            )}
+                style={{ width: `${Math.max(0, Math.min(100, arena.score))}%` }}
+              />
+              <span className="score-tick" style={{ left: "45%" }} />
+              <span className="score-tick funded" style={{ left: "70%" }} />
+            </div>
           </div>
 
           <button
             type="button"
-            className="btn-icon"
+            className="btn-pill btn-share"
             onClick={handleCopyLink}
             aria-label={copied ? "Link copied" : "Copy shareable arena link"}
             title={copied ? "Copied" : "Share link"}
           >
             {copied ? (
-              <Check size={15} aria-hidden="true" />
+              <Check size={14} aria-hidden="true" />
             ) : (
-              <Share2 size={15} aria-hidden="true" />
+              <Share2 size={14} aria-hidden="true" />
             )}
+            <span className="hide-mobile">{copied ? "Copied" : "Share"}</span>
           </button>
 
           <div className="overflow-menu" ref={menuRef}>
@@ -769,7 +747,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     onClick={handleClaimBadge}
                   >
                     <Award size={14} aria-hidden="true" />
-                    <span>Claim Founder Badge</span>
+                    <span>Verify I own this site</span>
                   </button>
                 )}
 
@@ -783,7 +761,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                   }}
                 >
                   <Activity size={14} aria-hidden="true" />
-                  <span>Inspector</span>
+                  <span>Debug &amp; Logs</span>
                 </button>
               </div>
             )}
@@ -821,7 +799,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             Setting up the Hotseat for {arena.hostname}
           </h1>
           <p style={{ color: "var(--muted)", fontSize: 14, margin: 0, maxWidth: 460 }}>
-            Inspecting your live site and gathering real criticism before putting you on air.
+            Reading the site &amp; public reviews (~15s). Next: answer 3 investor questions by voice or text.
           </p>
 
           <div className="scouting-steps">
@@ -956,19 +934,31 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             <div
               className={`stage-primary ${mobileTab !== "stage" ? "mobile-hide" : ""}`}
             >
-              {verdictBeat ? (
-                renderVerdictBeat(verdictBeat)
-              ) : arena.status === "live" ? (
-                <VoiceDesk
-                  key={arena.slug}
-                  slug={arena.slug}
-                  status={arena.status}
-                  currentRound={arena.currentRound}
-                  rounds={rounds}
-                  isSpectator={isSpectator}
-                  onRequestClaim={handleClaimBadge}
-                />
+              {verdictBeat && renderVerdictBeat(verdictBeat)}
+
+              {arena.status === "live" ? (
+                <div
+                  style={{ display: verdictBeat ? "none" : "contents" }}
+                  aria-hidden={Boolean(verdictBeat)}
+                >
+                  <VoiceDesk
+                    key={arena.slug}
+                    ref={voiceDeskRef}
+                    slug={arena.slug}
+                    status={arena.status}
+                    currentRound={arena.currentRound}
+                    rounds={rounds}
+                    isSpectator={isSpectator}
+                    isBeatActive={Boolean(verdictBeat)}
+                    authConfigured={auth.configured}
+                    muted={muted}
+                    onToggleMute={() => setMuted((m) => !m)}
+                    persona={arena.persona}
+                    onRequestClaim={handleClaimBadge}
+                  />
+                </div>
               ) : (
+                !verdictBeat && (
                 <>
                   <section className={`verdict-inline-hero ${resolvedVerdict}`}>
                     <span className={`pill ${resolvedVerdict}`}>
@@ -981,7 +971,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     </div>
 
                     <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                      Score path: {scoreTrajectory.join(" → ")} · {arena.fundVotes}{" "}
+                      Round scores: {scoreTrajectory.join(" → ")} · {arena.fundVotes}{" "}
                       Fund · {arena.passVotes} Pass
                       {contradictionCount > 0
                         ? ` · ${contradictionCount} caught`
@@ -1001,7 +991,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                         type="button"
                         className="btn-pill"
                         onClick={() =>
-                          exportVerdictPng({
+                          void exportVerdictPng({
                             slug: arena.slug,
                             hostname: arena.hostname,
                             score: arena.score,
@@ -1142,6 +1132,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     ))}
                   </section>
                 </>
+                )
               )}
             </div>
 

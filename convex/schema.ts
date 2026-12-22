@@ -43,6 +43,9 @@ export default defineSchema({
     ownerId: v.optional(v.string()),
     ownerName: v.optional(v.string()),
     hostClientKey: v.optional(v.string()),
+    persona: v.optional(
+      v.union(v.literal("vc"), v.literal("hn"), v.literal("buyer"))
+    ),
     errorMessage: v.optional(v.string()),
     createdAt: v.number(),
   })

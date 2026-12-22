@@ -1,15 +1,25 @@
 import * as Sentry from "@sentry/react";
 import { useMutation, useQuery } from "convex/react";
-import { ArrowRight, Loader2, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Loader2, Play, Search, Square } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
+
+type PersonaId = "vc" | "hn" | "buyer";
+
+const PERSONA_OPTIONS: Array<{ id: PersonaId; label: string; hint: string }> = [
+  { id: "vc", label: "Tier-1 VC", hint: "Moat, margins & market size" },
+  { id: "hn", label: "Brutal HN Critic", hint: "Wrappers, OSS & architecture" },
+  { id: "buyer", label: "Enterprise Buyer", hint: "SOC2, ROI & switching cost" },
+];
 
 const PRESET_TARGETS = [
   { label: "convex.dev", url: "https://www.convex.dev" },
   { label: "treg.to", url: "https://treg.to" },
   { label: "assemblyai.com", url: "https://www.assemblyai.com" },
 ];
+
+const STALE_LIVE_MS = 30 * 60 * 1000;
 
 function getOrCreateClientKey(): string {
   const storageKey = "hotseat_client_key";
@@ -77,20 +87,77 @@ interface HomeProps {
 export function Home({ onOpenArena }: HomeProps) {
   const [urlInput, setUrlInput] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
+  const [persona, setPersona] = useState<PersonaId>("vc");
+  const [showAllArenas, setShowAllArenas] = useState(false);
+  const [roastPlaying, setRoastPlaying] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const roastAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const auth = useOptionalAuth();
   const createArena = useMutation(api.arenas.createArena);
   const arenas = useQuery(api.arenas.listRecentArenas, {
     search: searchTerm.trim() || undefined,
-    limit: 18,
+    limit: 40,
   });
+  const featuredRoast = useQuery(api.arenas.getFeaturedRoast);
+
+  const curatedResult = useMemo(() => {
+    if (!arenas) return { list: undefined, hiddenCount: 0 };
+    if (showAllArenas || searchTerm.trim()) {
+      return { list: arenas, hiddenCount: 0 };
+    }
+    const now = Date.now();
+    const seenHosts = new Set<string>();
+    const curated: typeof arenas = [];
+    let hidden = 0;
+
+    for (const arena of arenas) {
+      const isAbandonedLive =
+        (arena.status === "live" || arena.status === "scouting") &&
+        now - arena.createdAt > STALE_LIVE_MS;
+      const hostKey = arena.hostname.toLowerCase();
+      if (isAbandonedLive || seenHosts.has(hostKey)) {
+        hidden += 1;
+        continue;
+      }
+      seenHosts.add(hostKey);
+      curated.push(arena);
+    }
+
+    return { list: curated, hiddenCount: hidden };
+  }, [arenas, showAllArenas, searchTerm]);
 
   useEffect(() => {
-    document.title = "HOTSEAT — Pitch an AI VC. Live.";
+    document.title = "HOTSEAT — Can your startup survive 3 tough questions?";
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (roastAudioRef.current) {
+        roastAudioRef.current.pause();
+      }
+    };
+  }, []);
+
+  const toggleFeaturedRoast = () => {
+    const audio = roastAudioRef.current;
+    if (!audio || !featuredRoast?.vcAudioUrl) return;
+    if (!audio.paused) {
+      audio.pause();
+      audio.currentTime = 0;
+      setRoastPlaying(false);
+      return;
+    }
+    if (audio.getAttribute("src") !== featuredRoast.vcAudioUrl) {
+      audio.setAttribute("src", featuredRoast.vcAudioUrl);
+    }
+    audio
+      .play()
+      .then(() => setRoastPlaying(true))
+      .catch(() => setRoastPlaying(false));
+  };
 
   const launchTarget = async (targetUrl: string) => {
     const clean = targetUrl.trim();
@@ -108,6 +175,7 @@ export function Home({ onOpenArena }: HomeProps) {
       const res = await createArena({
         url: clean,
         clientKey: getOrCreateClientKey(),
+        persona,
       });
       onOpenArena(res.slug);
     } catch (err) {
@@ -167,9 +235,11 @@ export function Home({ onOpenArena }: HomeProps) {
 
       <main className="home-main">
         <section className="hero-stage">
-          <h1 className="hero-headline">Pitch an AI VC. Live.</h1>
+          <h1 className="hero-headline">
+            Can your startup survive 3 tough questions?
+          </h1>
           <p className="hero-subhead">
-            Drop your startup URL. It reads your site, pulls receipts, and grills you.
+            Paste any website. Start at 50/100 — survive 3 rounds and hit 70+ to get Funded.
           </p>
 
           <form className="command-bar" onSubmit={handleSubmit}>
@@ -201,12 +271,32 @@ export function Home({ onOpenArena }: HomeProps) {
                 </>
               ) : (
                 <>
-                  <span>Enter</span>
+                  <span>Start Pitch</span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </>
               )}
             </button>
           </form>
+
+          <div
+            className="persona-row"
+            role="radiogroup"
+            aria-label="Choose interviewer persona"
+          >
+            {PERSONA_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={persona === opt.id}
+                title={opt.hint}
+                className={`persona-chip ${persona === opt.id ? "active" : ""}`}
+                onClick={() => setPersona(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           {error && (
             <p role="alert" aria-live="polite" className="home-error">
@@ -215,7 +305,7 @@ export function Home({ onOpenArena }: HomeProps) {
           )}
 
           <div className="preset-links">
-            <span>Try:</span>
+            <span>Try a demo:</span>
             {PRESET_TARGETS.map((preset, idx) => (
               <span
                 key={preset.url}
@@ -229,6 +319,7 @@ export function Home({ onOpenArena }: HomeProps) {
                 <button
                   type="button"
                   className="preset-link"
+                  title="Starts a live 3-round pitch immediately"
                   disabled={launching}
                   onClick={() => {
                     setUrlInput(preset.url);
@@ -240,36 +331,102 @@ export function Home({ onOpenArena }: HomeProps) {
               </span>
             ))}
           </div>
+
+          {featuredRoast && (
+            <div className="featured-roast-bar">
+              <audio
+                ref={roastAudioRef}
+                onEnded={() => setRoastPlaying(false)}
+                onPause={() => setRoastPlaying(false)}
+                style={{ display: "none" }}
+              />
+              <button
+                type="button"
+                className={`featured-roast-play ${roastPlaying ? "playing" : ""}`}
+                onClick={toggleFeaturedRoast}
+              >
+                {roastPlaying ? (
+                  <>
+                    <Square size={11} aria-hidden="true" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play size={11} aria-hidden="true" />
+                    <span>Hear 10s Roast</span>
+                  </>
+                )}
+              </button>
+              <a
+                href={`/arena/${featuredRoast.slug}`}
+                className="featured-roast-link"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    onOpenArena(featuredRoast.slug);
+                  }
+                }}
+              >
+                <span className="featured-roast-host" translate="no">
+                  {featuredRoast.hostname}
+                </span>
+                <span className="featured-roast-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="featured-roast-quote">
+                  “{featuredRoast.vcQuestion}”
+                </span>
+              </a>
+            </div>
+          )}
         </section>
 
-        <section className="gallery-section" aria-label="Recent arenas">
+        <section className="gallery-section" aria-label="Recent pitches">
           <div className="gallery-head">
-            <h2 className="gallery-title">Recent arenas</h2>
+            <div className="gallery-head-left">
+              <h2 className="gallery-title">Recent pitches</h2>
+              <span className="gallery-legend">
+                70+ Funded · 45–69 On the Fence · &lt;45 Cooked
+              </span>
+            </div>
 
-            <div className="gallery-search">
-              <Search size={14} aria-hidden="true" />
-              <input
-                type="text"
-                name="arenaSearch"
-                autoComplete="off"
-                spellCheck={false}
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Filter by domain"
-                aria-label="Filter arenas by domain"
-              />
+            <div className="gallery-search-wrap">
+              {(curatedResult.hiddenCount > 0 || showAllArenas) && !searchTerm.trim() && (
+                <button
+                  type="button"
+                  className="gallery-toggle-btn"
+                  onClick={() => setShowAllArenas((v) => !v)}
+                >
+                  {showAllArenas
+                    ? "Show curated"
+                    : `Show all (+${curatedResult.hiddenCount})`}
+                </button>
+              )}
+              <div className="gallery-search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  type="text"
+                  name="arenaSearch"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Filter by domain"
+                  aria-label="Filter pitches by domain"
+                />
+              </div>
             </div>
           </div>
 
-          {arenas === undefined ? (
-            <div className="gallery-state">Loading arenas…</div>
-          ) : arenas.length === 0 ? (
+          {curatedResult.list === undefined ? (
+            <div className="gallery-state">Loading pitches…</div>
+          ) : curatedResult.list.length === 0 ? (
             <div className="gallery-state">
-              No matching arenas yet. Drop a startup URL above to start one.
+              No matching pitches yet. Drop a startup URL above to start one.
             </div>
           ) : (
             <div className="gallery-grid">
-              {arenas.map((arena) => {
+              {curatedResult.list.map((arena) => {
                 const { dotClass, label } = formatArenaVerdict(arena);
                 const href = `/arena/${arena.slug}`;
 
@@ -289,7 +446,10 @@ export function Home({ onOpenArena }: HomeProps) {
                       <span className="gallery-tile-domain" translate="no">
                         {arena.hostname}
                       </span>
-                      <span className="gallery-tile-score">{arena.score}</span>
+                      <span className="gallery-tile-score">
+                        {arena.score}
+                        <span className="gallery-tile-denom">/100</span>
+                      </span>
                     </div>
 
                     <p className="gallery-tile-summary">

@@ -185,32 +185,53 @@ export async function scoutTargetReceipts(
 
   if (redditRes.ok) {
     const rawRows = extractRows(redditRes.data);
-    // Keep rows that mention the target brand/domain cleanly to cut unrelated noise
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hostLower = hostname.toLowerCase();
+    const brandBoundaryRe =
+      brandNeedle.length >= 2
+        ? new RegExp(`(?:^|[^a-z0-9])${esc(brandNeedle)}(?:$|[^a-z0-9])`, "i")
+        : null;
+    const matchesTarget = (text: string) => {
+      if (!text) return false;
+      if (text.toLowerCase().includes(hostLower)) return true;
+      return brandBoundaryRe ? brandBoundaryRe.test(text) : false;
+    };
+
+    // Strict relevance filter: word-boundary brand/hostname match on title or body (never subreddit alone)
     const relevantRows = rawRows.filter((row) => {
-      const hay = `${row.title ?? ""} ${row.selftext ?? ""} ${row.snippet ?? ""} ${
-        row.subreddit ?? ""
-      }`.toLowerCase();
-      return hay.includes(brandNeedle) || hay.includes(hostname.toLowerCase());
+      const titleText = (row.title || row.name || "").trim();
+      const bodyText = (
+        row.selftext ||
+        row.snippet ||
+        row.description ||
+        row.text ||
+        ""
+      ).trim();
+      if (!matchesTarget(`${titleText} ${bodyText}`)) return false;
+      // Drop empty-body posts unless title itself is substantive and names the target
+      if (!bodyText) {
+        return titleText.length >= 18 && matchesTarget(titleText);
+      }
+      return true;
     });
-    const rows = (relevantRows.length >= 2 ? relevantRows : rawRows).slice(0, 4);
+    const rows = relevantRows.slice(0, 4);
     logs.push(
-      `Reddit lookup via ${redditRes.servedBy ?? "treg"} returned ${rows.length} relevant posts ($${(
+      `Reddit lookup via ${redditRes.servedBy ?? "treg"} returned ${rows.length} relevant posts (${rawRows.length} scanned, $${(
         redditRes.costMicroUsd / 1_000_000
       ).toFixed(5)}).`
     );
     const perRowCost =
       rows.length > 0 ? Math.round(redditRes.costMicroUsd / rows.length) : 0;
     for (const row of rows) {
-      const title = cleanSnippet(row.title || row.name, `Reddit discussion on ${hostname}`);
+      const rawTitle = (row.title || row.name || "").trim();
       const rawBody = (row.selftext || row.snippet || row.description || row.text || "").trim();
+      const title = cleanSnippet(rawTitle, `Reddit thread mentioning ${hostname}`);
       const snippet = rawBody
         ? cleanSnippet(
             row.subreddit ? `r/${row.subreddit} — ${rawBody}` : rawBody,
-            `Community thread mentioning ${hostname}`
+            title
           )
-        : row.subreddit
-        ? `Active community thread in r/${row.subreddit} discussing ${brand}.`
-        : `Community thread discussing ${hostname}.`;
+        : title;
       const rawUrl = row.url || row.link;
       const sourceUrl =
         rawUrl && rawUrl.startsWith("http")
@@ -241,7 +262,13 @@ export async function scoutTargetReceipts(
     );
     totalCostMicroUsd += redditSerp.costMicroUsd;
     if (redditSerp.ok) {
-      const rows = extractRows(redditSerp.data).slice(0, 3);
+      const rows = extractRows(redditSerp.data)
+        .filter((row) => {
+          const titleText = (row.title || row.name || "").trim();
+          const bodyText = (row.snippet || row.description || row.text || "").trim();
+          return Boolean(bodyText || titleText.length >= 18);
+        })
+        .slice(0, 3);
       logs.push(
         `Reddit SERP fallback via ${redditSerp.servedBy ?? "treg"} found ${rows.length} threads ($${(
           redditSerp.costMicroUsd / 1_000_000
@@ -250,10 +277,14 @@ export async function scoutTargetReceipts(
       const perRowCost =
         rows.length > 0 ? Math.round(redditSerp.costMicroUsd / rows.length) : 0;
       for (const row of rows) {
+        const rawTitle = (row.title || row.name || "").trim();
+        const rawBody = (row.snippet || row.description || row.text || "").trim();
+        const title = cleanSnippet(rawTitle, rawBody);
+        const snippet = rawBody ? cleanSnippet(rawBody, title) : title;
         receipts.push({
           kind: "reddit",
-          title: cleanSnippet(row.title, `Reddit thread on ${brand}`),
-          snippet: cleanSnippet(row.snippet || row.description, `Discussion of ${hostname}`),
+          title,
+          snippet,
           sourceUrl: row.url || row.link,
           costMicroUsd: perRowCost,
           callId: redditSerp.callId,
@@ -348,7 +379,13 @@ export async function scoutTargetReceipts(
     }
 
     if (catReddit.ok) {
-      const rows = extractRows(catReddit.data).slice(0, 3);
+      const rows = extractRows(catReddit.data)
+        .filter((row) => {
+          const titleText = (row.title || row.name || "").trim();
+          const bodyText = (row.snippet || row.description || row.text || "").trim();
+          return Boolean(bodyText || titleText.length >= 18);
+        })
+        .slice(0, 3);
       logs.push(
         `Tier-2 category Reddit (${cleanKeywords}) returned ${rows.length} threads ($${(
           catReddit.costMicroUsd / 1_000_000
@@ -357,13 +394,14 @@ export async function scoutTargetReceipts(
       const perRowCost =
         rows.length > 0 ? Math.round(catReddit.costMicroUsd / rows.length) : 0;
       for (const row of rows) {
+        const rawTitle = (row.title || row.name || "").trim();
+        const rawBody = (row.snippet || row.description || row.text || "").trim();
+        const title = cleanSnippet(rawTitle, rawBody);
+        const snippet = rawBody ? cleanSnippet(rawBody, title) : title;
         receipts.push({
           kind: "reddit",
-          title: cleanSnippet(row.title, `Reddit discussion: ${cleanKeywords}`),
-          snippet: cleanSnippet(
-            row.snippet || row.description,
-            `Category community thread on ${cleanKeywords}`
-          ),
+          title,
+          snippet,
           sourceUrl: row.url || row.link,
           costMicroUsd: perRowCost,
           callId: catReddit.callId,

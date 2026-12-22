@@ -153,6 +153,41 @@ export const listRecentArenas = query({
   },
 });
 
+export const getFeaturedRoast = query({
+  args: {},
+  handler: async (ctx) => {
+    const recent = await ctx.db
+      .query("arenas")
+      .withIndex("by_created")
+      .order("desc")
+      .take(30);
+
+    for (const arena of recent) {
+      if (arena.status !== "finished" || !arena.verdict) continue;
+      const round1 = await ctx.db
+        .query("rounds")
+        .withIndex("by_arena", (q) =>
+          q.eq("arenaId", arena._id).eq("roundNumber", 1)
+        )
+        .unique();
+      if (!round1?.vcAudioStorageId) continue;
+      const vcAudioUrl = await ctx.storage.getUrl(round1.vcAudioStorageId);
+      if (!vcAudioUrl) continue;
+      return {
+        slug: arena.slug,
+        hostname: arena.hostname,
+        score: arena.score,
+        verdict: arena.verdict,
+        persona: arena.persona ?? "vc",
+        vcQuestion: round1.vcQuestion,
+        vcAudioUrl,
+      };
+    }
+
+    return null;
+  },
+});
+
 export const getArenaBySlug = query({
   args: { slug: v.string() },
   handler: async (ctx, args) => {
@@ -202,6 +237,9 @@ export const createArena = mutation({
   args: {
     url: v.string(),
     clientKey: v.optional(v.string()),
+    persona: v.optional(
+      v.union(v.literal("vc"), v.literal("hn"), v.literal("buyer"))
+    ),
   },
   handler: async (ctx, args) => {
     const { url, hostname } = normalizeTargetUrl(args.url);
@@ -220,6 +258,7 @@ export const createArena = mutation({
 
     const now = Date.now();
     const hostClientKey = args.clientKey?.trim().slice(0, 64) || undefined;
+    const persona = args.persona ?? "vc";
     const arenaId = await ctx.db.insert("arenas", {
       slug,
       url,
@@ -232,6 +271,7 @@ export const createArena = mutation({
       fundVotes: 0,
       passVotes: 0,
       hostClientKey,
+      persona,
       createdAt: now,
     });
 
@@ -769,8 +809,7 @@ export const applyRoundGradeAndAdvance = internalMutation({
 
     if (isFinalRound) {
       const computedVerdict =
-        args.verdict ??
-        (nextScore >= 70 ? "funded" : nextScore >= 45 ? "on_the_fence" : "cooked");
+        nextScore >= 70 ? "funded" : nextScore >= 45 ? "on_the_fence" : "cooked";
       await ctx.db.patch(args.arenaId, {
         score: nextScore,
         status: "finished",

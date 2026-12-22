@@ -93,13 +93,32 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
   throw new Error(lastError);
 }
 
+export type InterviewerPersona = "vc" | "hn" | "buyer";
+
+const PERSONA_PROMPTS: Record<InterviewerPersona, { role: string; focus: string }> = {
+  vc: {
+    role: "a ruthless, razor-sharp Tier-1 Silicon Valley VC partner",
+    focus: "moat, distribution, retention, margins, pricing power, and winner-take-most dynamics",
+  },
+  hn: {
+    role: "a brutally skeptical Hacker News senior engineer and commenter",
+    focus: "thin wrapper risk, open-source self-hosted alternatives, latency/architecture flaws, vendor lock-in, and hype vs. real engineering depth",
+  },
+  buyer: {
+    role: "a cynical Fortune 500 enterprise buyer holding a frozen software budget",
+    focus: "procurement friction, SOC2/security compliance, concrete ROI vs. status quo spreadsheets/incumbents, switching costs, and whether this startup will exist in 3 years",
+  },
+};
+
 export async function generateOpeningGrill(input: {
   url: string;
   hostname: string;
   pageHeadline: string;
   pageSummary: string;
   receipts: TregReceiptItem[];
+  persona?: InterviewerPersona;
 }): Promise<OpeningGrillResult> {
+  const personaCfg = PERSONA_PROMPTS[input.persona ?? "vc"];
   const receiptContext = input.receipts
     .slice(0, 8)
     .map(
@@ -108,7 +127,8 @@ export async function generateOpeningGrill(input: {
     )
     .join("\n");
 
-  const prompt = `You are a ruthless, razor-sharp Tier-1 Silicon Valley VC partner hosting HOTSEAT, a live 3-round pitch interrogation broadcast.
+  const prompt = `You are ${personaCfg.role} hosting HOTSEAT, a live 3-round pitch interrogation broadcast.
+Your interrogation lens: ${personaCfg.focus}.
 
 TARGET STARTUP:
 URL: ${input.url}
@@ -123,7 +143,7 @@ ${receiptContext || "No external receipts returned yet — interrogate the landi
 TASK:
 Write Round 1's Opening Grill question.
 Rules:
-1. Reference a specific claim, pricing angle, competitor, or Reddit complaint from the data above.
+1. Hit a specific landing-page claim, pricing angle, competitor, or Reddit complaint from the data above through your persona lens.
 2. Keep "vcQuestion" under 38 words, conversational and spoken-word ready (no markdown, no bullets, no emojis, punchy studio broadcast tone).
 3. "targetWeakness" should be a 4-8 word label summarizing the attack vector (e.g., "Crowded moat vs. free OSS alternatives").
 
@@ -153,19 +173,27 @@ export async function gradeDefenseAndFollowUp(input: {
     roundNumber: number;
     vcQuestion: string;
     founderTranscript?: string;
+    targetWeakness?: string;
   }>;
   supermemoryHits: SupermemoryHit[];
   receipts: Array<{ kind: string; title: string; snippet: string }>;
+  persona?: InterviewerPersona;
 }): Promise<DefenseGradeResult> {
   const isFinal = input.roundNumber >= 3;
+  const personaCfg = PERSONA_PROMPTS[input.persona ?? "vc"];
 
   const priorTranscriptText = input.priorRounds
     .filter((r) => r.roundNumber < input.roundNumber && r.founderTranscript)
     .map(
       (r) =>
-        `Round ${r.roundNumber} Q: ${r.vcQuestion}\nRound ${r.roundNumber} Founder Answer: ${r.founderTranscript}`
+        `Round ${r.roundNumber} Attack Vector: ${r.targetWeakness || "unspecified"}\nRound ${r.roundNumber} Q: ${r.vcQuestion}\nRound ${r.roundNumber} Founder Answer: ${r.founderTranscript}`
     )
     .join("\n\n");
+
+  const usedWeaknesses = input.priorRounds
+    .filter((r) => r.roundNumber <= input.roundNumber && r.targetWeakness)
+    .map((r) => `- R${r.roundNumber}: ${r.targetWeakness}`)
+    .join("\n");
 
   const memoryText = input.supermemoryHits
     .map(
@@ -179,7 +207,8 @@ export async function gradeDefenseAndFollowUp(input: {
     .map((r) => `- (${r.kind}) ${r.title}: ${r.snippet}`)
     .join("\n");
 
-  const prompt = `You are a sharp Tier-1 VC partner grading Round ${input.roundNumber} of 3 on HOTSEAT for ${input.hostname}.
+  const prompt = `You are ${personaCfg.role} grading Round ${input.roundNumber} of 3 on HOTSEAT for ${input.hostname}.
+Stay firmly in character. Your interrogation lens: ${personaCfg.focus}.
 
 Current Score: ${input.currentScore}/100
 
@@ -192,6 +221,9 @@ ${input.founderTranscript}
 PRIOR ROUNDS TRANSCRIPT:
 ${priorTranscriptText || "None (this is Round 1)."}
 
+ALREADY USED ATTACK VECTORS (DO NOT REPEAT):
+${usedWeaknesses || "None."}
+
 SUPERMEMORY RECALLED CLAIMS:
 ${memoryText || "No prior memories retrieved yet."}
 
@@ -199,21 +231,22 @@ MARKET RECEIPTS:
 ${receiptText || "None."}
 
 TASK:
-1. Score this defense fairly and rigorously: "scoreDelta" is an integer between -25 and +25.
+1. Score this defense fairly and rigorously: "scoreDelta" is an integer between -20 and +22.
    Note: Founders respond live in 1-3 concise spoken sentences — reward direct, substantive answers rather than expecting an exhaustive essay.
-   - Strong, direct rebuttal answering the core objection with concrete mechanisms, honest trade-offs, retention/margin numbers, or defensible moat logic: +9 to +20.
-   - Partial or decent point that addresses some of the risk but leaves gaps: -2 to +6.
-   - Empty buzzwords, complete dodge, or weak hand-waving: -8 to -18.
-   - Direct contradiction against an earlier round claim (e.g., changing pricing, free tier vs enterprise-only, open-source vs proprietary, user/revenue figures, or reversing an earlier statement): -15 to -25 AND set "contradictionFlag" to a crisp 1-sentence alert explaining the exact contradiction! Otherwise set "contradictionFlag" to null.
-2. "judgeNote": 1-2 crisp sentences evaluating the defense objectively.
+   - Strong, direct rebuttal answering the core objection with concrete mechanisms, honest trade-offs, retention/margin numbers, or defensible moat logic: +12 to +22.
+   - Solid answer addressing the main point with minor gaps: +5 to +11.
+   - Vague or partial answer that stays high-level without fully dodging: -4 to +4.
+   - Empty buzzwords, dodge, or weak hand-waving: -6 to -12.
+   - Direct contradiction against an earlier round claim (e.g., changing pricing, free tier vs enterprise-only, open-source vs proprietary, user/revenue figures, or reversing an earlier statement): -15 to -20 AND set "contradictionFlag" to a crisp 1-sentence alert explaining the exact contradiction! Otherwise set "contradictionFlag" to null.
+2. "judgeNote": 1-2 crisp sentences evaluating the defense objectively in your persona voice.
 3. ${
     isFinal
-      ? `This is the FINAL round (Round 3). Set "nextVcQuestion" to null, "nextTargetWeakness" to null, and set "verdict" based on projected score (${input.currentScore} + scoreDelta): "funded" (>=70), "on_the_fence" (45..69), or "cooked" (<45).`
-      : `Generate Round ${input.roundNumber + 1}'s cross-examination "nextVcQuestion" (max 38 words, spoken-word ready, no markdown/emojis). ${
+      ? `This is the FINAL round (Round 3). Set "nextVcQuestion" to null, "nextTargetWeakness" to null, and set "verdict" based strictly on projected score (${input.currentScore} + scoreDelta): "funded" (>=70), "on_the_fence" (45..69), or "cooked" (<45).`
+      : `Generate Round ${input.roundNumber + 1}'s cross-examination "nextVcQuestion" (max 38 words, spoken-word ready, no markdown/emojis). STRICTLY DO NOT repeat any attack vector listed above. ${
           input.roundNumber === 1
-            ? "Pin down unit economics, retention, or a specific competitor from receipts."
-            : "Go straight for the jugular on any contradiction, pricing hole, or exit risk."
-        } Set "nextTargetWeakness" (4-8 words) and "verdict" to null.`
+            ? "Round 2 arc: dig into unit economics, retention, or pressure-test the exact mechanism behind the founder's Round 1 answer."
+            : "Round 3 arc: force a hard trade-off, expose any contradiction, or ask how they survive an incumbent killing their main wedge."
+        } Set "nextTargetWeakness" (4-8 words, distinct from prior vectors) and "verdict" to null.`
   }
 
 Return valid JSON only matching:
@@ -228,24 +261,18 @@ Return valid JSON only matching:
 
   const raw = await callGeminiJson<DefenseGradeResult>(prompt);
   const clampedDelta = Math.max(
-    -25,
-    Math.min(25, Math.round(Number(raw.scoreDelta) || 0))
+    -20,
+    Math.min(22, Math.round(Number(raw.scoreDelta) || 0))
   );
   const projected = Math.max(0, Math.min(100, input.currentScore + clampedDelta));
 
-  let verdict: "funded" | "on_the_fence" | "cooked" | null = null;
-  if (isFinal) {
-    verdict =
-      raw.verdict === "funded" ||
-      raw.verdict === "on_the_fence" ||
-      raw.verdict === "cooked"
-        ? raw.verdict
-        : projected >= 70
-        ? "funded"
-        : projected >= 45
-        ? "on_the_fence"
-        : "cooked";
-  }
+  const verdict: "funded" | "on_the_fence" | "cooked" | null = isFinal
+    ? projected >= 70
+      ? "funded"
+      : projected >= 45
+      ? "on_the_fence"
+      : "cooked"
+    : null;
 
   return {
     scoreDelta: clampedDelta,
