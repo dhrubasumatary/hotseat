@@ -20,6 +20,8 @@ interface InspectorDrawerProps {
   status: "scouting" | "live" | "finished" | "error";
   anchorSessionId?: string;
   hasLiveView: boolean;
+  sitePreviewLatencyMs?: number;
+  hasHostClientKey: boolean;
   totalCostMicroUsd: number;
   events: ArenaEvent[];
   rounds: RoundStatus[];
@@ -31,6 +33,8 @@ export function InspectorDrawer({
   status,
   anchorSessionId,
   hasLiveView,
+  sitePreviewLatencyMs,
+  hasHostClientKey,
   totalCostMicroUsd,
   events,
   rounds,
@@ -66,7 +70,7 @@ export function InspectorDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <aside className="inspector-drawer">
+      <aside className="inspector-sheet">
         <div className="pane-header">
           <span
             id="inspector-title"
@@ -77,14 +81,9 @@ export function InspectorDrawer({
           </span>
           <button
             type="button"
+            className="btn-icon"
             onClick={onClose}
             aria-label="Close inspector"
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "var(--muted)",
-              padding: 4,
-            }}
           >
             <X size={16} aria-hidden="true" />
           </button>
@@ -111,6 +110,18 @@ export function InspectorDrawer({
               </div>
             )}
             <div className="thermal-row">
+              <span>SITE PREVIEW LATENCY</span>
+              <span>
+                {typeof sitePreviewLatencyMs === "number"
+                  ? `${sitePreviewLatencyMs}ms`
+                  : "—"}
+              </span>
+            </div>
+            <div className="thermal-row">
+              <span>HOST CLIENT KEY</span>
+              <span>{hasHostClientKey ? "set" : "unset"}</span>
+            </div>
+            <div className="thermal-row">
               <span>ASSEMBLYAI VOICE</span>
               <span>{hasVoiceAudio ? "TTS-1.1 + STT" : "STT READY"}</span>
             </div>
@@ -126,8 +137,15 @@ export function InspectorDrawer({
 
           {/* Per-round Memory Index Status */}
           {rounds.length > 0 && (
-            <div className="receipt-item">
-              <div className="mono" style={{ fontSize: 10, color: "var(--muted)", marginBottom: 4 }}>
+            <div className="thermal-receipt">
+              <div
+                style={{
+                  fontSize: 10,
+                  color: "var(--muted)",
+                  marginBottom: 4,
+                  letterSpacing: "0.06em",
+                }}
+              >
                 SUPERMEMORY INDEX STATUS
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -169,7 +187,13 @@ export function InspectorDrawer({
               {events.map((ev) => (
                 <div key={ev._id} className="event-line">
                   <span className="event-partner">[{ev.partner}]</span>
-                  <span style={{ color: "var(--ink)", minWidth: 0, wordBreak: "break-word" }}>
+                  <span
+                    style={{
+                      color: "var(--ink)",
+                      minWidth: 0,
+                      wordBreak: "break-word",
+                    }}
+                  >
                     {ev.message}
                   </span>
                 </div>

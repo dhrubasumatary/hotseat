@@ -42,6 +42,7 @@ export default defineSchema({
     passVotes: v.number(),
     ownerId: v.optional(v.string()),
     ownerName: v.optional(v.string()),
+    hostClientKey: v.optional(v.string()),
     errorMessage: v.optional(v.string()),
     createdAt: v.number(),
   })

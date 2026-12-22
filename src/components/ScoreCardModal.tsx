@@ -21,26 +21,67 @@ function wrapLines(
   maxWidth: number,
   maxLines: number
 ): string[] {
-  const words = text.trim().split(/\s+/);
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
   const lines: string[] = [];
   let current = "";
+  let consumed = 0;
+
   for (const word of words) {
     const candidate = current ? `${current} ${word}` : word;
     if (ctx.measureText(candidate).width <= maxWidth) {
       current = candidate;
-    } else {
-      if (current) lines.push(current);
+      consumed += 1;
+    } else if (current) {
+      lines.push(current);
+      if (lines.length >= maxLines) {
+        current = "";
+        break;
+      }
       current = word;
-      if (lines.length >= maxLines) break;
+      consumed += 1;
+    } else {
+      lines.push(word);
+      consumed += 1;
+      if (lines.length >= maxLines) {
+        current = "";
+        break;
+      }
     }
   }
+
   if (current && lines.length < maxLines) {
     lines.push(current);
   }
-  if (lines.length === maxLines && words.join(" ").length > lines.join(" ").length) {
-    lines[maxLines - 1] = `${lines[maxLines - 1].replace(/[.,;:\s]+$/, "")}…`;
+
+  if (lines.length === maxLines && consumed < words.length) {
+    let last = lines[maxLines - 1].replace(/[.,;:\s]+$/, "");
+    while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
+      last = last.slice(0, -1).replace(/[.,;:\s]+$/, "");
+    }
+    lines[maxLines - 1] = `${last}…`;
   }
+
   return lines;
+}
+
+function drawRoundedPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  const r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
 }
 
 export function ScoreCardModal({
@@ -57,6 +98,7 @@ export function ScoreCardModal({
   onClose,
 }: ScoreCardModalProps) {
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -68,10 +110,13 @@ export function ScoreCardModal({
 
   const verdictLabel =
     verdict === "funded"
-      ? "FUNDED"
+      ? "Funded"
       : verdict === "on_the_fence"
-      ? "ON THE FENCE"
-      : "COOKED";
+      ? "On the Fence"
+      : "Cooked";
+
+  const scorePathText =
+    scoreTrajectory.length > 0 ? scoreTrajectory.join(" → ") : String(score);
 
   const shareUrl = `${window.location.origin}/arena/${slug}`;
 
@@ -85,77 +130,150 @@ export function ScoreCardModal({
     }
   };
 
-  const handleExportPng = () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1200;
-    canvas.height = 630;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+  const handleExportPng = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      if ("fonts" in document) {
+        await Promise.allSettled([
+          document.fonts.load('700 18px "Space Grotesk"'),
+          document.fonts.load('600 44px "Space Grotesk"'),
+          document.fonts.load('500 22px "Space Grotesk"'),
+          document.fonts.load('700 132px "JetBrains Mono"'),
+          document.fonts.load('500 16px "JetBrains Mono"'),
+        ]);
+        await document.fonts.ready;
+      }
 
-    ctx.fillStyle = "#0B0C0E";
-    ctx.fillRect(0, 0, 1200, 630);
+      const width = 1200;
+      const height = 630;
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-    ctx.strokeStyle = "#242830";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(24, 24, 1152, 582);
+      const accent =
+        verdict === "funded"
+          ? { hex: "#10B981", glow: "rgba(16, 185, 129, 0.24)", soft: "rgba(16, 185, 129, 0.16)", wash: "rgba(16, 185, 129, 0.08)" }
+          : verdict === "on_the_fence"
+          ? { hex: "#F59E0B", glow: "rgba(245, 158, 11, 0.24)", soft: "rgba(245, 158, 11, 0.16)", wash: "rgba(245, 158, 11, 0.08)" }
+          : { hex: "#FF3B30", glow: "rgba(255, 59, 48, 0.26)", soft: "rgba(255, 59, 48, 0.16)", wash: "rgba(255, 59, 48, 0.08)" };
 
-    const accent =
-      verdict === "funded"
-        ? "#10B981"
-        : verdict === "on_the_fence"
-        ? "#F59E0B"
-        : "#FF3B30";
+      // Full-bleed dark-to-verdict linear wash
+      const baseGrad = ctx.createLinearGradient(0, 0, width, height);
+      baseGrad.addColorStop(0, "#09090B");
+      baseGrad.addColorStop(0.55, "#0D0D11");
+      baseGrad.addColorStop(1, "#111114");
+      ctx.fillStyle = baseGrad;
+      ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = accent;
-    ctx.fillRect(24, 24, 1152, 8);
+      // Soft bottom-right verdict linear wash
+      const tintGrad = ctx.createLinearGradient(0, height * 0.2, width, height);
+      tintGrad.addColorStop(0, "rgba(9, 9, 11, 0)");
+      tintGrad.addColorStop(1, accent.wash);
+      ctx.fillStyle = tintGrad;
+      ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = "#8B92A0";
-    ctx.font = "bold 20px monospace";
-    ctx.fillText(
-      `HOTSEAT // OFFICIAL PITCH VERDICT  ·  ARENA ${slug.toUpperCase()}`,
-      64,
-      86
-    );
+      // Centered radial glow behind the score
+      const radial = ctx.createRadialGradient(
+        width / 2,
+        265,
+        24,
+        width / 2,
+        265,
+        420
+      );
+      radial.addColorStop(0, accent.glow);
+      radial.addColorStop(1, "rgba(9, 9, 11, 0)");
+      ctx.fillStyle = radial;
+      ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = "#F4F5F7";
-    ctx.font = "bold 54px sans-serif";
-    ctx.fillText(hostname, 64, 158);
+      // Top brand mark
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#8C8C96";
+      ctx.font = '700 16px "Space Grotesk", sans-serif';
+      ctx.fillText("HOTSEAT", 64, 64);
 
-    ctx.fillStyle = accent;
-    ctx.font = "bold 104px monospace";
-    ctx.fillText(`${score}/100`, 64, 276);
+      if (ownerName) {
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#A1A1AA";
+        ctx.font = '500 15px "JetBrains Mono", monospace';
+        ctx.fillText(`Verified founder · ${ownerName}`, width - 64, 64);
+      }
 
-    ctx.fillStyle = accent;
-    ctx.font = "bold 30px monospace";
-    ctx.fillText(`VERDICT: ${verdictLabel}`, 64, 330);
+      // Centered startup domain
+      ctx.textAlign = "center";
+      let domainFontSize = 42;
+      ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
+      while (domainFontSize > 26 && ctx.measureText(hostname).width > 980) {
+        domainFontSize -= 2;
+        ctx.font = `600 ${domainFontSize}px "Space Grotesk", sans-serif`;
+      }
+      ctx.fillStyle = "#FAFAFA";
+      ctx.fillText(hostname, width / 2, 138);
 
-    ctx.fillStyle = "#8B92A0";
-    ctx.font = "20px monospace";
-    ctx.fillText(`SCORE PATH: ${scoreTrajectory.join(" → ")}`, 64, 368);
+      // Giant centered tabular score
+      ctx.fillStyle = "#FAFAFA";
+      ctx.font = '700 132px "JetBrains Mono", monospace';
+      ctx.fillText(String(score), width / 2, 282);
 
-    if (sharpestQuote) {
-      ctx.fillStyle = "#D1D5DB";
-      ctx.font = "24px sans-serif";
-      const lines = wrapLines(ctx, `“${sharpestQuote}”`, 1060, 3);
-      lines.forEach((line, idx) => {
-        ctx.fillText(line, 64, 424 + idx * 34);
-      });
+      // Verdict pill beneath score
+      ctx.font = '600 19px "Space Grotesk", sans-serif';
+      const pillLabelWidth = ctx.measureText(verdictLabel).width;
+      const pillW = Math.max(128, pillLabelWidth + 48);
+      const pillH = 40;
+      const pillX = (width - pillW) / 2;
+      const pillY = 308;
+
+      ctx.fillStyle = accent.soft;
+      drawRoundedPill(ctx, pillX, pillY, pillW, pillH);
+      ctx.fill();
+
+      ctx.fillStyle = accent.hex;
+      ctx.textBaseline = "middle";
+      ctx.fillText(verdictLabel, width / 2, pillY + pillH / 2 + 1);
+      ctx.textBaseline = "alphabetic";
+
+      // Single sharpest VC quote
+      if (sharpestQuote && sharpestQuote.trim()) {
+        ctx.fillStyle = "#D4D4D8";
+        ctx.font = '500 22px "Space Grotesk", sans-serif';
+        const lines = wrapLines(ctx, `“${sharpestQuote.trim()}”`, 940, 2);
+        const startY = lines.length === 1 ? 438 : 422;
+        lines.forEach((line, idx) => {
+          ctx.fillText(line, width / 2, startY + idx * 34);
+        });
+      }
+
+      // Subtle hairline divider above footer metadata
+      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.fillRect(64, 524, width - 128, 1);
+
+      // Clean bottom metadata
+      const metaParts = [
+        `${fundVotes} Fund · ${passVotes} Pass`,
+        `Score path: ${scorePathText}`,
+      ];
+      if (contradictionCount > 0) {
+        metaParts.push(
+          `${contradictionCount} caught claim${contradictionCount === 1 ? "" : "s"}`
+        );
+      }
+      ctx.fillStyle = "#A1A1AA";
+      ctx.font = '500 16px "JetBrains Mono", monospace';
+      ctx.fillText(metaParts.join("  ·  "), width / 2, 570);
+
+      const safeHost = hostname.replace(/[^a-zA-Z0-9.-]/g, "-");
+      const safeSlug = slug.replace(/[^a-zA-Z0-9_-]/g, "-");
+      const link = document.createElement("a");
+      link.download = `hotseat-${safeHost}-${safeSlug}.png`;
+      link.href = canvas.toDataURL("image/png");
+      link.click();
+    } finally {
+      setExporting(false);
     }
-
-    ctx.fillStyle = "#8B92A0";
-    ctx.font = "19px monospace";
-    ctx.fillText(
-      `AUDIENCE: ${fundVotes} FUND · ${passVotes} PASS  ·  CAUGHT CLAIMS: ${contradictionCount}${
-        ownerName ? `  ·  VERIFIED: ${ownerName}` : ""
-      }`,
-      64,
-      556
-    );
-
-    const link = document.createElement("a");
-    link.download = `hotseat-${hostname}-${slug}.png`;
-    link.href = canvas.toDataURL("image/png");
-    link.click();
   };
 
   return (
@@ -168,119 +286,86 @@ export function ScoreCardModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card">
-        <div className="pane-header">
-          <span id="scorecard-title">
-            FINAL VERDICT // ARENA {slug.toUpperCase()}
+      <div className="modal-sheet scorecard-sheet">
+        <div className="scorecard-topbar">
+          <span className="scorecard-brand" translate="no">
+            HOTSEAT
           </span>
           <button
             type="button"
+            className="btn-icon"
             onClick={onClose}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "var(--muted)",
-              padding: 4,
-            }}
-            aria-label="Close modal"
+            aria-label="Close verdict card"
           >
             <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="pane-body" style={{ padding: 22, gap: 16 }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <div>
-              <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-                TARGET STARTUP
-              </div>
-              <div className="display" style={{ fontSize: 26, fontWeight: 700 }}>
-                {hostname}
-              </div>
-            </div>
-            <span className={`pill ${verdict}`} style={{ fontSize: 13, padding: "7px 14px" }}>
-              {verdictLabel}
+        <div className="scorecard-center">
+          <h2 id="scorecard-title" className="scorecard-domain" translate="no">
+            {hostname}
+          </h2>
+          <div className="scorecard-score">{score}</div>
+          <span className={`pill ${verdict}`}>{verdictLabel}</span>
+          <div className="scorecard-path">
+            <span>Score path</span>
+            <span className="mono" style={{ color: "var(--ink-secondary)" }}>
+              {scorePathText}
             </span>
           </div>
+        </div>
 
-          <div className="modal-stats-grid">
-            <div className="receipt-item">
-              <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-                SURVIVAL SCORE
-              </span>
-              <span className="mono" style={{ fontSize: 24, fontWeight: 700 }}>
-                {score}/100
-              </span>
-            </div>
-            <div className="receipt-item">
-              <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-                AUDIENCE VOTE
-              </span>
-              <span className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
-                {fundVotes} Fund · {passVotes} Pass
-              </span>
-            </div>
-            <div className="receipt-item">
-              <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-                CONTRADICTIONS
-              </span>
-              <span
-                className="mono"
-                style={{
-                  fontSize: 24,
-                  fontWeight: 700,
-                  color: contradictionCount > 0 ? "var(--amber)" : "var(--emerald)",
-                }}
-              >
-                {contradictionCount}
-              </span>
-            </div>
-          </div>
+        {sharpestQuote && (
+          <p className="scorecard-quote">“{sharpestQuote.trim()}”</p>
+        )}
 
-          {sharpestQuote && (
-            <div className="vc-grill-card" style={{ padding: 14 }}>
-              <div className="mono" style={{ fontSize: 10, color: "var(--muted)", marginBottom: 4 }}>
-                SHARPEST VC NOTE
-              </div>
-              <div style={{ fontSize: 14, lineHeight: 1.5 }}>{sharpestQuote}</div>
-            </div>
+        <div className="scorecard-meta">
+          <span>
+            {fundVotes} Fund · {passVotes} Pass
+          </span>
+          {contradictionCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                {contradictionCount} caught claim{contradictionCount === 1 ? "" : "s"}
+              </span>
+            </>
           )}
-
           {ownerName && (
-            <div className="pill funded" style={{ alignSelf: "flex-start" }}>
-              <ShieldCheck size={13} aria-hidden="true" />
-              VERIFIED FOUNDER: {ownerName}
-            </div>
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="scorecard-verified">
+                <ShieldCheck size={14} aria-hidden="true" />
+                {ownerName}
+              </span>
+            </>
           )}
+        </div>
 
-          <div className="modal-cta-row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ flex: 1, padding: "11px 14px" }}
-              onClick={handleCopy}
-            >
-              {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-              {copied ? "Arena Link Copied" : "Copy Arena Link"}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              style={{ flex: 1, padding: "11px 14px" }}
-              onClick={handleExportPng}
-            >
-              <Download size={15} aria-hidden="true" />
-              Export Verdict PNG
-            </button>
-          </div>
+        <div className="scorecard-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ width: "100%", height: 42 }}
+            onClick={handleCopy}
+          >
+            {copied ? (
+              <Check size={15} aria-hidden="true" />
+            ) : (
+              <Copy size={15} aria-hidden="true" />
+            )}
+            <span>{copied ? "Copied" : "Copy Link"}</span>
+          </button>
+          <button
+            type="button"
+            className="btn-pill"
+            style={{ width: "100%", height: 42 }}
+            onClick={() => void handleExportPng()}
+            disabled={exporting}
+          >
+            <Download size={15} aria-hidden="true" />
+            <span>{exporting ? "Saving…" : "Download PNG"}</span>
+          </button>
         </div>
       </div>
     </div>

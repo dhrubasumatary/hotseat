@@ -11,6 +11,7 @@ interface OptionalAuthValue {
   configured: boolean;
   isLoading: boolean;
   isAuthenticated: boolean;
+  userId: string | null;
   userEmail: string | null;
   signIn: (returnTo?: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -20,6 +21,7 @@ const OptionalAuthContext = createContext<OptionalAuthValue>({
   configured: false,
   isLoading: false,
   isAuthenticated: false,
+  userId: null,
   userEmail: null,
   signIn: async () => {},
   signOut: async () => {},
@@ -64,6 +66,7 @@ function WorkosStateBridge({ children }: { children: ReactNode }) {
       configured: true,
       isLoading,
       isAuthenticated: Boolean(user),
+      userId: user?.id ?? null,
       userEmail: user?.email ?? null,
       signIn: async (returnTo?: string) => {
         const nextReturnTo =

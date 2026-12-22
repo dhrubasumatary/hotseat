@@ -219,6 +219,7 @@ export const createArena = mutation({
     }
 
     const now = Date.now();
+    const hostClientKey = args.clientKey?.trim().slice(0, 64) || undefined;
     const arenaId = await ctx.db.insert("arenas", {
       slug,
       url,
@@ -230,6 +231,7 @@ export const createArena = mutation({
       totalCostMicroUsd: 0,
       fundVotes: 0,
       passVotes: 0,
+      hostClientKey,
       createdAt: now,
     });
 
@@ -401,6 +403,14 @@ export const castVote = mutation({
       .unique();
     if (!arena) {
       throw new ConvexError("Arena not found.");
+    }
+    const voterClientKey = args.clientKey?.trim().slice(0, 64);
+    if (
+      arena.hostClientKey &&
+      voterClientKey &&
+      voterClientKey === arena.hostClientKey
+    ) {
+      throw new ConvexError("Founders cannot vote on their own pitch.");
     }
     await ctx.db.patch(arena._id, {
       fundVotes: arena.fundVotes + (args.choice === "fund" ? 1 : 0),

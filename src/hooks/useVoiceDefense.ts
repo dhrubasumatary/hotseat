@@ -5,9 +5,24 @@ import { api } from "../../convex/_generated/api";
 
 const TARGET_SAMPLE_RATE = 16000;
 const SILENCE_TIMEOUT_MS = 20_000;
-const MAX_HOLD_MS = 45_000;
+const AUTO_SUBMIT_PAUSE_MS = 2_000;
+const MAX_DURATION_MS = 45_000;
+const TOKEN_FRESH_MS = 60_000;
 const SILENCE_RMS_THRESHOLD = 0.018;
 const FLUSH_TIMEOUT_MS = 1350;
+const CHECK_INTERVAL_MS = 150;
+
+interface StreamingTokenPayload {
+  token: string;
+  expiresInSeconds: number;
+  wsUrl: string;
+  speechModel: string;
+}
+
+interface CachedToken {
+  payload: StreamingTokenPayload;
+  fetchedAtMs: number;
+}
 
 function downsampleToInt16Pcm(
   input: Float32Array,
@@ -37,7 +52,13 @@ function downsampleToInt16Pcm(
   return out.buffer;
 }
 
+export interface UseVoiceDefenseOptions {
+  onAutoSubmit?: (transcript: string) => void;
+}
+
 export interface UseVoiceDefenseReturn {
+  hasSpeechActivity: boolean;
+  prewarmToken: () => Promise<void>;
   isConnecting: boolean;
   isRecording: boolean;
   liveTranscript: string;
@@ -49,13 +70,16 @@ export interface UseVoiceDefenseReturn {
   resetTranscript: () => void;
 }
 
-export function useVoiceDefense(): UseVoiceDefenseReturn {
+export function useVoiceDefense(
+  options?: UseVoiceDefenseOptions
+): UseVoiceDefenseReturn {
   const createStreamingToken = useAction(
     api.partners.assemblyai.createStreamingToken
   );
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [hasSpeechActivity, setHasSpeechActivity] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [silenceSecondsLeft, setSilenceSecondsLeft] = useState(20);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +94,7 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const silenceTimerRef = useRef<number | null>(null);
   const maxTimerRef = useRef<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+  const hasSpeechActivityRef = useRef<boolean>(false);
   const turnsRef = useRef<Map<number, string>>(new Map());
   const latestTranscriptRef = useRef<string>("");
   const stoppingRef = useRef<boolean>(false);
@@ -77,6 +102,60 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const isRecordingRef = useRef<boolean>(false);
   const isConnectingRef = useRef<boolean>(false);
   const terminateResolveRef = useRef<(() => void) | null>(null);
+  const tokenCacheRef = useRef<CachedToken | null>(null);
+  const tokenInFlightRef = useRef<Promise<StreamingTokenPayload> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const onAutoSubmitRef = useRef<((transcript: string) => void) | undefined>(
+    options?.onAutoSubmit
+  );
+
+  useEffect(() => {
+    onAutoSubmitRef.current = options?.onAutoSubmit;
+  }, [options?.onAutoSubmit]);
+
+  const fetchToken = useCallback(async (): Promise<StreamingTokenPayload> => {
+    const cached = tokenCacheRef.current;
+    if (cached && Date.now() - cached.fetchedAtMs <= TOKEN_FRESH_MS) {
+      return cached.payload;
+    }
+
+    if (tokenInFlightRef.current) {
+      return tokenInFlightRef.current;
+    }
+
+    const request = createStreamingToken({})
+      .then((payload) => {
+        tokenCacheRef.current = {
+          payload,
+          fetchedAtMs: Date.now(),
+        };
+        return payload;
+      })
+      .finally(() => {
+        if (tokenInFlightRef.current === request) {
+          tokenInFlightRef.current = null;
+        }
+      });
+
+    tokenInFlightRef.current = request;
+    return request;
+  }, [createStreamingToken]);
+
+  const prewarmToken = useCallback(async (): Promise<void> => {
+    try {
+      await fetchToken();
+    } catch {
+      // Background prewarm failure is retried and surfaced on start()
+    }
+  }, [fetchToken]);
+
+  const markSpeechActivity = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    if (!hasSpeechActivityRef.current) {
+      hasSpeechActivityRef.current = true;
+      setHasSpeechActivity(true);
+    }
+  }, []);
 
   const updateTranscriptFromTurns = useCallback(() => {
     const ordered = Array.from(turnsRef.current.entries())
@@ -122,6 +201,8 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
     }
     isRecordingRef.current = false;
     isConnectingRef.current = false;
+    hasSpeechActivityRef.current = false;
+    setHasSpeechActivity(false);
     setAnalyserNode(null);
     setIsRecording(false);
     setIsConnecting(false);
@@ -148,7 +229,7 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   }, []);
 
   const stop = useCallback(async (): Promise<string> => {
-    sessionGenRef.current += 1;
+    const stopGen = ++sessionGenRef.current;
     const ws = wsRef.current;
     wsRef.current = null;
     teardownMediaAndTimers();
@@ -184,12 +265,19 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
           finish();
         };
       });
-      stoppingRef.current = false;
+      if (sessionGenRef.current === stopGen) {
+        stoppingRef.current = false;
+      }
     }
 
     closeSocketHandle(ws);
+
+    if (mountedRef.current) {
+      void prewarmToken();
+    }
+
     return latestTranscriptRef.current;
-  }, [closeSocketHandle, teardownMediaAndTimers]);
+  }, [closeSocketHandle, prewarmToken, teardownMediaAndTimers]);
 
   const start = useCallback(async () => {
     if (isConnectingRef.current || isRecordingRef.current) return;
@@ -199,6 +287,8 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
     isConnectingRef.current = true;
     setIsConnecting(true);
     stoppingRef.current = false;
+    hasSpeechActivityRef.current = false;
+    setHasSpeechActivity(false);
     turnsRef.current.clear();
     latestTranscriptRef.current = "";
     setLiveTranscript("");
@@ -248,7 +338,7 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
 
     try {
       const [tokenPayload, mediaStream] = await Promise.all([
-        createStreamingToken({}),
+        fetchToken(),
         navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
@@ -258,6 +348,11 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
           },
         }),
       ]);
+
+      // Consume the token once a WebSocket session is about to open
+      if (tokenCacheRef.current?.payload.token === tokenPayload.token) {
+        tokenCacheRef.current = null;
+      }
 
       localStream = mediaStream;
       if (abortIfStale()) return;
@@ -300,7 +395,9 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
 
         ws.onerror = () => {
           window.clearTimeout(timeout);
-          reject(new Error("Voice connection failed. Check your mic or network."));
+          reject(
+            new Error("Voice connection failed. Check your mic or network.")
+          );
         };
 
         ws.onclose = (ev) => {
@@ -340,11 +437,11 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
               turnsRef.current.set(order, msg.transcript);
               updateTranscriptFromTurns();
               if (msg.transcript.trim()) {
-                lastActivityRef.current = Date.now();
+                markSpeechActivity();
               }
             }
           } else if (msg.type === "SpeechStarted") {
-            lastActivityRef.current = Date.now();
+            markSpeechActivity();
           } else if (msg.type === "Termination") {
             terminateResolveRef.current?.();
           } else if (msg.type === "Error" || msg.error) {
@@ -387,8 +484,8 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / input.length);
-        if (rms > SILENCE_RMS_THRESHOLD) {
-          lastActivityRef.current = Date.now();
+        if (isRecordingRef.current && rms > SILENCE_RMS_THRESHOLD) {
+          markSpeechActivity();
         }
         if (ws.readyState === WebSocket.OPEN) {
           const pcmBuffer = downsampleToInt16Pcm(input, audioCtx!.sampleRate);
@@ -396,28 +493,71 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
         }
       };
 
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-
+      lastActivityRef.current = Date.now();
       isConnectingRef.current = false;
       isRecordingRef.current = true;
       setIsConnecting(false);
       setIsRecording(true);
 
-      // Strict cost guard: auto-close socket after 20s of silence
-      silenceTimerRef.current = window.setInterval(() => {
-        const elapsed = Date.now() - lastActivityRef.current;
-        const left = Math.max(0, Math.ceil((SILENCE_TIMEOUT_MS - elapsed) / 1000));
-        setSilenceSecondsLeft(left);
-        if (elapsed >= SILENCE_TIMEOUT_MS) {
-          void stop();
-        }
-      }, 500);
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
 
+      // 2.0s pause auto-submit after speech activity + 20s initial silence cap
+      silenceTimerRef.current = window.setInterval(() => {
+        if (gen !== sessionGenRef.current || stoppingRef.current) return;
+        const elapsed = Date.now() - lastActivityRef.current;
+
+        if (hasSpeechActivityRef.current) {
+          const left = Math.max(
+            0,
+            Math.ceil((AUTO_SUBMIT_PAUSE_MS - elapsed) / 1000)
+          );
+          setSilenceSecondsLeft((prev) => (prev === left ? prev : left));
+          if (elapsed >= AUTO_SUBMIT_PAUSE_MS) {
+            const expectedGenAfterStop = gen + 1;
+            void stop().then((finalText) => {
+              if (
+                !mountedRef.current ||
+                sessionGenRef.current !== expectedGenAfterStop
+              ) {
+                return;
+              }
+              const trimmed = finalText.trim();
+              if (trimmed.length > 0) {
+                onAutoSubmitRef.current?.(trimmed);
+              }
+            });
+          }
+        } else {
+          const left = Math.max(
+            0,
+            Math.ceil((SILENCE_TIMEOUT_MS - elapsed) / 1000)
+          );
+          setSilenceSecondsLeft((prev) => (prev === left ? prev : left));
+          if (elapsed >= SILENCE_TIMEOUT_MS) {
+            void stop();
+          }
+        }
+      }, CHECK_INTERVAL_MS);
+
+      // Hard max duration guard so sockets never linger billing
       maxTimerRef.current = window.setTimeout(() => {
-        void stop();
-      }, MAX_HOLD_MS);
+        if (gen !== sessionGenRef.current || stoppingRef.current) return;
+        const expectedGenAfterStop = gen + 1;
+        void stop().then((finalText) => {
+          if (
+            !mountedRef.current ||
+            sessionGenRef.current !== expectedGenAfterStop
+          ) {
+            return;
+          }
+          const trimmed = finalText.trim();
+          if (trimmed.length > 0) {
+            onAutoSubmitRef.current?.(trimmed);
+          }
+        });
+      }, MAX_DURATION_MS);
     } catch (err) {
       if (abortIfStale()) return;
       const msg =
@@ -437,7 +577,8 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
     }
   }, [
     closeSocketHandle,
-    createStreamingToken,
+    fetchToken,
+    markSpeechActivity,
     stop,
     teardownMediaAndTimers,
     updateTranscriptFromTurns,
@@ -446,13 +587,17 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   const resetTranscript = useCallback(() => {
     turnsRef.current.clear();
     latestTranscriptRef.current = "";
+    hasSpeechActivityRef.current = false;
+    setHasSpeechActivity(false);
     setLiveTranscript("");
     setError(null);
   }, []);
 
   // Strict cleanup on component unmount so mic & WebSocket never linger open
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       sessionGenRef.current += 1;
       const ws = wsRef.current;
       wsRef.current = null;
@@ -462,6 +607,8 @@ export function useVoiceDefense(): UseVoiceDefenseReturn {
   }, [closeSocketHandle, teardownMediaAndTimers]);
 
   return {
+    hasSpeechActivity,
+    prewarmToken,
     isConnecting,
     isRecording,
     liveTranscript,

@@ -1,9 +1,6 @@
 import * as Sentry from "@sentry/react";
 import { useMutation } from "convex/react";
 import {
-  AlertTriangle,
-  ChevronDown,
-  Keyboard,
   Loader2,
   Mic,
   MicOff,
@@ -35,6 +32,8 @@ interface VoiceDeskProps {
   status: "scouting" | "live" | "finished" | "error";
   currentRound: number;
   rounds: RoundRow[];
+  isSpectator?: boolean;
+  onRequestClaim?: () => void;
 }
 
 export function VoiceDesk({
@@ -42,9 +41,10 @@ export function VoiceDesk({
   status,
   currentRound,
   rounds,
+  isSpectator = false,
+  onRequestClaim,
 }: VoiceDeskProps) {
   const submitDefense = useMutation(api.arenas.submitDefenseTranscript);
-  const voice = useVoiceDefense();
 
   const [typedMode, setTypedMode] = useState(false);
   const [draftTranscript, setDraftTranscript] = useState("");
@@ -54,14 +54,15 @@ export function VoiceDesk({
   const [muted, setMuted] = useState(false);
   const [vcSpeaking, setVcSpeaking] = useState(false);
   const [speechSynthActive, setSpeechSynthActive] = useState(false);
-  const [audioProgress, setAudioProgress] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [pointerActive, setPointerActive] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playedRoundsRef = useRef<Set<number>>(new Set());
+  const autoSubmittedRoundRef = useRef<number | null>(null);
+  const submittingRef = useRef(false);
+  const manualStopInFlightRef = useRef(false);
 
   const activeRound =
     rounds.find((r) => r.roundNumber === currentRound) ??
@@ -70,6 +71,95 @@ export function VoiceDesk({
   const isWaitingForGrading = Boolean(
     activeRound?.founderTranscript && status === "live"
   );
+
+  const activeRoundNumberRef = useRef<number | undefined>(
+    activeRound?.roundNumber
+  );
+  const isWaitingRef = useRef(isWaitingForGrading);
+  const statusRef = useRef(status);
+  const typedModeRef = useRef(typedMode);
+  const isSpectatorRef = useRef(isSpectator);
+  const draftTranscriptRef = useRef(draftTranscript);
+
+  useEffect(() => {
+    activeRoundNumberRef.current = activeRound?.roundNumber;
+  }, [activeRound?.roundNumber]);
+  useEffect(() => {
+    isWaitingRef.current = isWaitingForGrading;
+  }, [isWaitingForGrading]);
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+  useEffect(() => {
+    typedModeRef.current = typedMode;
+  }, [typedMode]);
+  useEffect(() => {
+    isSpectatorRef.current = isSpectator;
+  }, [isSpectator]);
+  useEffect(() => {
+    draftTranscriptRef.current = draftTranscript;
+  }, [draftTranscript]);
+
+  const submitTranscriptText = useCallback(
+    async (rawText: string, mode: "voice" | "text", roundNumber: number) => {
+      if (
+        submittingRef.current ||
+        isWaitingRef.current ||
+        autoSubmittedRoundRef.current === roundNumber
+      ) {
+        return;
+      }
+      const text = rawText.trim();
+      if (!text) {
+        setSubmitError("Speak or type your defense before submitting.");
+        return;
+      }
+
+      autoSubmittedRoundRef.current = roundNumber;
+      submittingRef.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+
+      try {
+        await submitDefense({
+          slug,
+          roundNumber,
+          transcript: text,
+          inputMode: mode,
+        });
+      } catch (err) {
+        autoSubmittedRoundRef.current = null;
+        Sentry.captureException(err);
+        setSubmitError(
+          err instanceof Error ? err.message : "Failed to submit defense."
+        );
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+    },
+    [slug, submitDefense]
+  );
+
+  const handleAutoSubmit = useCallback(
+    (transcript: string) => {
+      const roundNumber = activeRoundNumberRef.current;
+      if (
+        roundNumber === undefined ||
+        isSpectatorRef.current ||
+        statusRef.current !== "live" ||
+        typedModeRef.current ||
+        isWaitingRef.current
+      ) {
+        return;
+      }
+      setDraftTranscript(transcript);
+      void submitTranscriptText(transcript, "voice", roundNumber);
+    },
+    [submitTranscriptText]
+  );
+
+  const voice = useVoiceDefense({ onAutoSubmit: handleAutoSubmit });
 
   const cancelAllVcAudio = useCallback(() => {
     if (audioRef.current) {
@@ -87,93 +177,109 @@ export function VoiceDesk({
     setSpeechSynthActive(false);
   }, []);
 
-  // Only sync live STT transcript into composer while actively capturing
+  // Keep draftTranscript synced during active speech so fallback preserves partial text
   useEffect(() => {
     if (voice.isRecording || voice.isConnecting) {
       setDraftTranscript(voice.liveTranscript);
     }
   }, [voice.liveTranscript, voice.isRecording, voice.isConnecting]);
 
+  // Automatically reveal Type mode when a mic/STT error occurs
+  useEffect(() => {
+    if (voice.error && !isSpectator && status === "live") {
+      setTypedMode(true);
+    }
+  }, [voice.error, isSpectator, status]);
+
+  // Prewarm AssemblyAI streaming token when a founder round becomes live
+  const activeRoundNumber = activeRound?.roundNumber;
+  const activeHasTranscript = Boolean(activeRound?.founderTranscript);
+  const prewarmToken = voice.prewarmToken;
+  useEffect(() => {
+    if (isSpectator || status !== "live") return;
+    if (activeRoundNumber === undefined || activeHasTranscript) return;
+    void prewarmToken();
+  }, [isSpectator, status, activeRoundNumber, activeHasTranscript, prewarmToken]);
+
   // Stop audio & voice cleanly whenever round changes or status leaves live
   useEffect(() => {
+    autoSubmittedRoundRef.current = null;
+    manualStopInFlightRef.current = false;
     cancelAllVcAudio();
     void voice.stop();
     voice.resetTranscript();
     setDraftTranscript("");
     setSubmitError(null);
     setAudioError(null);
-    setAudioProgress(0);
     setAudioDuration(0);
     setAutoplayBlocked(false);
   }, [currentRound, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Cleanup speechSynthesis on unmount
+  // Cleanup VC audio on unmount
   useEffect(() => {
     return () => {
       cancelAllVcAudio();
     };
   }, [cancelAllVcAudio]);
 
-  // Auto-play VC audio once when a new live round arrives
+  // Auto-play VC audio once when a live round has audio (handles async null -> URL)
+  const activeAudioUrl = activeRound?.vcAudioUrl ?? null;
   useEffect(() => {
     if (!activeRound || muted || status !== "live") return;
     if (playedRoundsRef.current.has(activeRound.roundNumber)) return;
     if (activeRound.founderTranscript) return;
+    if (!activeAudioUrl || !audioRef.current) return;
 
-    if (activeRound.vcAudioUrl && audioRef.current) {
-      playedRoundsRef.current.add(activeRound.roundNumber);
-      const audio = audioRef.current;
-      audio.setAttribute("src", activeRound.vcAudioUrl);
-      audio
-        .play()
-        .then(() => {
-          setVcSpeaking(true);
-          setAutoplayBlocked(false);
-          setAudioError(null);
-        })
-        .catch((err: unknown) => {
-          setVcSpeaking(false);
-          const name = (err as { name?: string })?.name;
-          if (name === "NotAllowedError") {
-            setAutoplayBlocked(true);
-          } else if (name !== "AbortError") {
-            setAudioError("Could not auto-play voice clip. Tap Play to listen.");
-          }
-        });
+    playedRoundsRef.current.add(activeRound.roundNumber);
+    const audio = audioRef.current;
+    if (audio.getAttribute("src") !== activeAudioUrl) {
+      audio.setAttribute("src", activeAudioUrl);
     }
-  }, [activeRound, muted, status]);
-
-  const speakWithBrowserFallback = useCallback(
-    (text: string) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        setAudioError("Voice playback is unavailable in this browser.");
-        return;
-      }
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.04;
-      u.onstart = () => {
-        setSpeechSynthActive(true);
+    audio
+      .play()
+      .then(() => {
         setVcSpeaking(true);
-      };
-      u.onend = () => {
-        setSpeechSynthActive(false);
+        setAutoplayBlocked(false);
+        setAudioError(null);
+      })
+      .catch((err: unknown) => {
         setVcSpeaking(false);
-      };
-      u.onerror = () => {
-        setSpeechSynthActive(false);
-        setVcSpeaking(false);
-      };
-      window.speechSynthesis.speak(u);
-    },
-    []
-  );
+        const name = (err as { name?: string })?.name;
+        if (name === "NotAllowedError") {
+          setAutoplayBlocked(true);
+        } else if (name !== "AbortError") {
+          setAudioError("Could not auto-play voice clip. Tap Play to listen.");
+        }
+      });
+  }, [activeRound, activeAudioUrl, muted, status]);
+
+  const speakWithBrowserFallback = useCallback((text: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setAudioError("Voice playback is unavailable in this browser.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.04;
+    u.onstart = () => {
+      setSpeechSynthActive(true);
+      setVcSpeaking(true);
+    };
+    u.onend = () => {
+      setSpeechSynthActive(false);
+      setVcSpeaking(false);
+    };
+    u.onerror = () => {
+      setSpeechSynthActive(false);
+      setVcSpeaking(false);
+    };
+    window.speechSynthesis.speak(u);
+  }, []);
 
   const toggleVcAudio = useCallback(() => {
     if (!activeRound) return;
     setAudioError(null);
 
-    // If browser speechSynthesis is currently active, tapping cancels cleanly
     if (
       speechSynthActive ||
       (typeof window !== "undefined" &&
@@ -192,6 +298,9 @@ export function VoiceDesk({
         audio.pause();
         setVcSpeaking(false);
         return;
+      }
+      if (voice.isRecording || voice.isConnecting) {
+        void voice.stop();
       }
       if (audio.getAttribute("src") !== activeRound.vcAudioUrl) {
         audio.setAttribute("src", activeRound.vcAudioUrl);
@@ -215,240 +324,279 @@ export function VoiceDesk({
       return;
     }
 
+    if (voice.isRecording || voice.isConnecting) {
+      void voice.stop();
+    }
     speakWithBrowserFallback(activeRound.vcQuestion);
-  }, [activeRound, speechSynthActive, speakWithBrowserFallback]);
+  }, [activeRound, speechSynthActive, speakWithBrowserFallback, voice]);
 
-  const showWaveform = voice.isRecording || vcSpeaking;
-
-  // 60fps Canvas Audio Waveform — mounted & animated ONLY while speaking or recording
+  // Fixed-height 60fps Canvas Waveform (always mounted — zero layout shift)
   useEffect(() => {
-    if (!showWaveform) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
     let rafId = 0;
     const freqData = voice.analyserNode
       ? new Uint8Array(voice.analyserNode.frequencyBinCount)
       : null;
 
-    const render = (time: number) => {
+    const drawFrame = (time: number) => {
       const dpr = window.devicePixelRatio || 1;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       if (width > 0 && height > 0) {
-        if (canvas.width !== Math.floor(width * dpr)) {
-          canvas.width = Math.floor(width * dpr);
-          canvas.height = Math.floor(height * dpr);
+        const targetW = Math.floor(width * dpr);
+        const targetH = Math.floor(height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
 
         ctx.save();
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, width, height);
 
-        const bars = 40;
-        const gap = 3;
-        const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
+        if (voice.isRecording || vcSpeaking) {
+          const bars = Math.max(20, Math.min(44, Math.floor(width / 7)));
+          const gap = 3;
+          const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
 
-        if (voice.isRecording && voice.analyserNode && freqData) {
-          voice.analyserNode.getByteFrequencyData(freqData);
-        }
-
-        for (let i = 0; i < bars; i++) {
-          let amplitude = 0.1;
-          if (voice.isRecording && freqData) {
-            const idx = Math.min(
-              freqData.length - 1,
-              Math.floor((i / bars) * (freqData.length * 0.65))
-            );
-            amplitude = Math.max(0.1, freqData[idx] / 255);
-          } else {
-            const wave =
-              Math.sin(time * 0.012 + i * 0.45) * 0.32 +
-              Math.cos(time * 0.02 - i * 0.25) * 0.25 +
-              0.42;
-            amplitude = Math.max(0.12, Math.min(0.95, wave));
+          if (voice.isRecording && voice.analyserNode && freqData) {
+            voice.analyserNode.getByteFrequencyData(freqData);
           }
 
-          const barHeight = Math.max(4, amplitude * (height - 8));
-          const x = i * (barWidth + gap);
-          const y = (height - barHeight) / 2;
+          for (let i = 0; i < bars; i++) {
+            let amplitude = 0.12;
+            if (voice.isRecording && freqData) {
+              const idx = Math.min(
+                freqData.length - 1,
+                Math.floor((i / bars) * (freqData.length * 0.65))
+              );
+              amplitude = Math.max(0.08, freqData[idx] / 255);
+            } else if (voice.isRecording) {
+              amplitude = prefersReducedMotion
+                ? 0.25
+                : 0.16 + Math.abs(Math.sin(time * 0.008 + i * 0.35)) * 0.2;
+            } else {
+              const wave = prefersReducedMotion
+                ? 0.38
+                : Math.sin(time * 0.012 + i * 0.45) * 0.32 +
+                  Math.cos(time * 0.02 - i * 0.25) * 0.25 +
+                  0.42;
+              amplitude = Math.max(0.12, Math.min(0.95, wave));
+            }
 
-          ctx.fillStyle = voice.isRecording ? "#FF3B30" : "#10B981";
+            const barHeight = Math.max(3, amplitude * (height - 8));
+            const x = i * (barWidth + gap);
+            const y = (height - barHeight) / 2;
+
+            ctx.fillStyle = voice.isRecording ? "#FF3B30" : "#10B981";
+            ctx.beginPath();
+            ctx.roundRect(x, y, barWidth, barHeight, 2);
+            ctx.fill();
+          }
+        } else {
+          // Calm minimal ambient pulse line when idle
+          const midY = height / 2;
+          const phase = prefersReducedMotion ? 0 : time * 0.0022;
+          const pulse = prefersReducedMotion
+            ? 0.28
+            : 0.24 + Math.sin(time * 0.0018) * 0.09;
+
+          ctx.strokeStyle = `rgba(152, 160, 174, ${pulse.toFixed(3)})`;
+          ctx.lineWidth = 1.5;
+          ctx.lineCap = "round";
           ctx.beginPath();
-          ctx.roundRect(x, y, barWidth, barHeight, 2);
-          ctx.fill();
+
+          const steps = Math.max(24, Math.floor(width / 6));
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const x = t * width;
+            const env = Math.sin(t * Math.PI);
+            const offset = prefersReducedMotion
+              ? 0
+              : Math.sin(t * 14 - phase) * 3.2 * env * env;
+            const y = midY + offset;
+            if (i === 0) {
+              ctx.moveTo(x, y);
+            } else {
+              ctx.lineTo(x, y);
+            }
+          }
+          ctx.stroke();
         }
+
         ctx.restore();
       }
-      rafId = window.requestAnimationFrame(render);
+
+      if (!prefersReducedMotion) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
     };
 
-    rafId = window.requestAnimationFrame(render);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [showWaveform, voice.isRecording, voice.analyserNode]);
+    drawFrame(performance.now());
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [voice.isRecording, voice.analyserNode, vcSpeaking]);
 
-  const handleStartPushToTalk = useCallback(async () => {
-    if (isWaitingForGrading || submitting) return;
+  const handleStartSpeak = useCallback(async () => {
+    if (isSpectator || isWaitingForGrading || submitting) return;
+    setSubmitError(null);
     cancelAllVcAudio();
     await voice.start();
-  }, [cancelAllVcAudio, isWaitingForGrading, submitting, voice]);
+  }, [cancelAllVcAudio, isSpectator, isWaitingForGrading, submitting, voice]);
 
-  const handleStopPushToTalk = useCallback(async () => {
-    setPointerActive(false);
+  const handleStopAndSubmit = useCallback(
+    async (showEmptyError = false) => {
+      if (manualStopInFlightRef.current) return;
+      manualStopInFlightRef.current = true;
+      try {
+        const finalized = await voice.stop();
+        const text = (finalized || draftTranscriptRef.current).trim();
+        if (text) {
+          setDraftTranscript(text);
+          if (activeRound) {
+            await submitTranscriptText(text, "voice", activeRound.roundNumber);
+          }
+        } else if (showEmptyError) {
+          setSubmitError("No speech detected yet — try speaking or type instead.");
+        }
+      } finally {
+        manualStopInFlightRef.current = false;
+      }
+    },
+    [activeRound, submitTranscriptText, voice]
+  );
+
+  const handleToggleSpeak = useCallback(() => {
+    if (voice.isRecording || voice.isConnecting) {
+      void handleStopAndSubmit(false);
+    } else {
+      void handleStartSpeak();
+    }
+  }, [handleStartSpeak, handleStopAndSubmit, voice.isConnecting, voice.isRecording]);
+
+  const handleStopQuietly = useCallback(async () => {
     const finalized = await voice.stop();
     if (finalized) {
       setDraftTranscript(finalized);
     }
   }, [voice]);
 
-  // Keep latest handlers in refs so Spacebar & blur listeners never thrash
-  const startRef = useRef(handleStartPushToTalk);
-  const stopRef = useRef(handleStopPushToTalk);
+  const handleSwitchToType = useCallback(() => {
+    if (voice.isRecording || voice.isConnecting) {
+      void handleStopQuietly();
+    }
+    setSubmitError(null);
+    setTypedMode(true);
+  }, [handleStopQuietly, voice.isConnecting, voice.isRecording]);
+
+  const handleSwitchToVoice = useCallback(() => {
+    voice.resetTranscript();
+    setSubmitError(null);
+    setTypedMode(false);
+  }, [voice]);
+
+  const handleTypedSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRound) return;
+    await submitTranscriptText(draftTranscript, "text", activeRound.roundNumber);
+  };
+
+  // Stable refs for Spacebar toggle & blur/visibilitychange cleanup
+  const toggleSpeakRef = useRef(handleToggleSpeak);
+  const stopQuietlyRef = useRef(handleStopQuietly);
+  const recordingOnlyRef = useRef(false);
   const recordingStateRef = useRef(false);
   useEffect(() => {
-    startRef.current = handleStartPushToTalk;
-  }, [handleStartPushToTalk]);
+    toggleSpeakRef.current = handleToggleSpeak;
+  }, [handleToggleSpeak]);
   useEffect(() => {
-    stopRef.current = handleStopPushToTalk;
-  }, [handleStopPushToTalk]);
+    stopQuietlyRef.current = handleStopQuietly;
+  }, [handleStopQuietly]);
   useEffect(() => {
+    recordingOnlyRef.current = voice.isRecording;
     recordingStateRef.current = voice.isRecording || voice.isConnecting;
   }, [voice.isRecording, voice.isConnecting]);
 
-  // Window pointerup / pointercancel guard while holding PTT
+  // Tap-to-Speak Spacebar toggle (Founder Voice mode only) + blur/visibility cleanup
   useEffect(() => {
-    if (!pointerActive) return;
-    const onUp = () => void stopRef.current();
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    return () => {
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-    };
-  }, [pointerActive]);
+    if (isSpectator || typedMode || status !== "live" || isWaitingForGrading || submitting) {
+      return;
+    }
 
-  // Spacebar push-to-talk + blur/visibilitychange cleanup
-  useEffect(() => {
-    if (typedMode || status !== "live") return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.code !== "Space" || ev.repeat) return;
-      const tag = (ev.target as HTMLElement | null)?.tagName;
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (target?.isContentEditable) return;
+      if (target && tag === "BUTTON" && !target.classList.contains("speak-btn")) return;
       ev.preventDefault();
-      void startRef.current();
+      toggleSpeakRef.current();
     };
-    const onKeyUp = (ev: KeyboardEvent) => {
-      if (ev.code !== "Space") return;
-      if (recordingStateRef.current) {
-        ev.preventDefault();
-        void stopRef.current();
+
+    const onBlur = () => {
+      // Only stop on blur when actively recording so browser mic-permission prompts aren't aborted
+      if (recordingOnlyRef.current) {
+        void stopQuietlyRef.current();
       }
     };
-    const onBlurOrHide = () => {
-      if (recordingStateRef.current) {
-        void stopRef.current();
+
+    const onVisibilityChange = () => {
+      if (document.hidden && recordingStateRef.current) {
+        void stopQuietlyRef.current();
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onBlurOrHide);
-    document.addEventListener("visibilitychange", onBlurOrHide);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlurOrHide);
-      document.removeEventListener("visibilitychange", onBlurOrHide);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [typedMode, status]);
+  }, [isSpectator, typedMode, status, isWaitingForGrading, submitting]);
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!activeRound || submitting || isWaitingForGrading) return;
-    setSubmitError(null);
-    setSubmitting(true);
-    try {
-      const flushed =
-        voice.isRecording || voice.isConnecting ? await voice.stop() : "";
-      const text = (flushed || draftTranscript).trim();
-      if (!text) {
-        setSubmitError("Speak or type your defense before submitting.");
-        return;
-      }
-      await submitDefense({
-        slug,
-        roundNumber: activeRound.roundNumber,
-        transcript: text,
-        inputMode: typedMode ? "text" : "voice",
-      });
-    } catch (err) {
-      Sentry.captureException(err);
-      setSubmitError(
-        err instanceof Error ? err.message : "Failed to submit defense."
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const stripMetaLabel = voice.isConnecting
+    ? "Connecting"
+    : voice.isRecording
+    ? "Listening"
+    : vcSpeaking
+    ? "Speaking"
+    : autoplayBlocked
+    ? "Tap Play"
+    : audioDuration > 0 && Number.isFinite(audioDuration)
+    ? `${audioDuration.toFixed(1)}s`
+    : "Ready";
 
-  const progressPct =
-    audioDuration > 0 && Number.isFinite(audioDuration)
-      ? Math.min(100, Math.round((audioProgress / audioDuration) * 100))
-      : 0;
-
-  const priorRounds = rounds.filter(
-    (r) =>
-      r.roundNumber !== activeRound?.roundNumber &&
-      (r.founderTranscript || r.judgeNote)
-  );
+  const activeCaptionText =
+    voice.isRecording || voice.isConnecting
+      ? voice.liveTranscript ||
+        (voice.isConnecting
+          ? "Opening mic…"
+          : "Speak now — auto-sends on a 2s pause")
+      : voice.liveTranscript || draftTranscript;
 
   return (
-    <section className="pane stage-pane">
-      <div className="pane-header">
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <span
-            className={`on-air-dot ${voice.isRecording || vcSpeaking ? "" : "idle"}`}
-            aria-hidden="true"
-          />
-          <span>THE HOTSEAT</span>
-        </span>
-        <button
-          type="button"
-          className="btn"
-          style={{ padding: "3px 9px", fontSize: 10 }}
-          onClick={() => {
-            setMuted((m) => {
-              const next = !m;
-              if (next) {
-                cancelAllVcAudio();
-              }
-              return next;
-            });
-          }}
-        >
-          {muted ? (
-            <VolumeX size={12} aria-hidden="true" />
-          ) : (
-            <Volume2 size={12} aria-hidden="true" />
-          )}
-          <span>{muted ? "Muted" : "Audio On"}</span>
-        </button>
-      </div>
-
+    <section className="voice-stage">
       <audio
         ref={audioRef}
         onPlay={() => setVcSpeaking(true)}
-        onEnded={() => {
-          setVcSpeaking(false);
-          setAudioProgress(0);
-        }}
+        onEnded={() => setVcSpeaking(false)}
         onPause={() => setVcSpeaking(false)}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           setAudioDuration(Number.isFinite(d) ? d : 0);
         }}
-        onTimeUpdate={(e) => setAudioProgress(e.currentTarget.currentTime || 0)}
         onError={() => {
           setVcSpeaking(false);
           if (activeRound?.vcAudioUrl) {
@@ -460,299 +608,280 @@ export function VoiceDesk({
         style={{ display: "none" }}
       />
 
-      <div className="pane-body stage-body">
-        {activeRound && (
-          <div className="vc-grill-card">
-            <div className="vc-meta-row">
-              <span className="pill live" style={{ fontSize: 10 }}>
-                Round {activeRound.roundNumber} of 3 ·{" "}
-                {activeRound.roundNumber === 1
-                  ? "Opening Grill"
-                  : activeRound.roundNumber === 2
-                  ? "Cross-Examination"
-                  : "Final Reckoning"}
-              </span>
-              {activeRound.targetWeakness && (
-                <span className="pill amber" style={{ fontSize: 10 }}>
-                  {activeRound.targetWeakness}
-                </span>
-              )}
-            </div>
-
-            <div className="vc-question-text">“{activeRound.vcQuestion}”</div>
-
-            <div className="audio-player-bar">
-              <button
-                type="button"
-                className="btn"
-                style={{ padding: "5px 12px", fontSize: 11 }}
-                onClick={toggleVcAudio}
-              >
-                {vcSpeaking ? (
-                  <>
-                    <Pause size={12} aria-hidden="true" /> Pause
-                  </>
-                ) : (
-                  <>
-                    <Play size={12} aria-hidden="true" />{" "}
-                    {activeRound.vcAudioUrl ? "Play Voice" : "Speak Question"}
-                  </>
-                )}
-              </button>
-              <div className="audio-progress-track">
-                <div
-                  className="audio-progress-fill"
-                  style={{
-                    width: `${vcSpeaking ? Math.max(8, progressPct) : progressPct}%`,
-                  }}
-                />
-              </div>
-              <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-                {autoplayBlocked
-                  ? "Tap Play"
-                  : audioDuration > 0
-                  ? `${audioDuration.toFixed(1)}s`
-                  : vcSpeaking
-                  ? "Speaking"
-                  : "Ready"}
-              </span>
-            </div>
-
-            {audioError && (
-              <div
-                role="alert"
-                className="mono"
-                style={{ fontSize: 11, color: "var(--amber)", marginTop: 8 }}
-              >
-                {audioError}
-              </div>
-            )}
-
-            {showWaveform && (
-              <div className="waveform-box" style={{ marginTop: 10 }}>
-                <div
-                  className="mono"
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 10,
-                    color: voice.isRecording ? "#ff6961" : "var(--emerald)",
-                    marginBottom: 4,
-                  }}
-                >
-                  <span>
-                    {voice.isRecording ? "● Listening…" : "● VC speaking"}
-                  </span>
-                  {voice.isRecording && (
-                    <span>Auto-stop in {voice.silenceSecondsLeft}s</span>
-                  )}
-                </div>
-                <canvas ref={canvasRef} className="waveform-canvas" />
-              </div>
-            )}
+      {activeRound && (
+        <>
+          <div className="whisper-line">
+            Round {activeRound.roundNumber} of 3
+            {activeRound.targetWeakness ? ` · ${activeRound.targetWeakness}` : ""}
           </div>
-        )}
 
-        {status === "live" && activeRound && (
-          <form onSubmit={handleSubmit} className="defense-form">
-            <div className="defense-mode-row">
-              <div className="segmented" role="group" aria-label="Defense input mode">
-                <button
-                  type="button"
-                  className={`segmented-btn ${!typedMode ? "active" : ""}`}
-                  onClick={() => setTypedMode(false)}
-                >
-                  <Mic size={12} aria-hidden="true" />
-                  Voice
-                </button>
-                <button
-                  type="button"
-                  className={`segmented-btn ${typedMode ? "active" : ""}`}
-                  onClick={() => {
-                    if (voice.isRecording || voice.isConnecting) {
-                      void handleStopPushToTalk();
-                    }
-                    setTypedMode(true);
-                  }}
-                >
-                  <Keyboard size={12} aria-hidden="true" />
-                  Type
-                </button>
-              </div>
-              {!typedMode && (
-                <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>
-                  Hold Space or click &amp; hold
-                </span>
+          <h2 className="vc-hero-question">“{activeRound.vcQuestion}”</h2>
+
+          <div className="voice-strip">
+            <button
+              type="button"
+              className="voice-play-btn"
+              onClick={toggleVcAudio}
+              aria-label={
+                vcSpeaking
+                  ? "Pause VC voice"
+                  : activeRound.vcAudioUrl
+                  ? "Play VC voice"
+                  : "Speak question"
+              }
+            >
+              {vcSpeaking ? (
+                <Pause size={15} aria-hidden="true" />
+              ) : (
+                <Play size={15} aria-hidden="true" />
               )}
-            </div>
+            </button>
 
-            {!typedMode && (
-              <button
-                type="button"
-                className={`ptt-button ${voice.isRecording ? "recording" : ""}`}
-                disabled={isWaitingForGrading || submitting}
-                onPointerDown={(e) => {
-                  if (e.button !== 0 && e.pointerType === "mouse") return;
-                  try {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  } catch {
-                    // Ignore capture errors on unsupported devices
+            <canvas
+              ref={canvasRef}
+              className="voice-waveform"
+              style={{ height: 36 }}
+              aria-hidden="true"
+            />
+
+            <span className="voice-strip-meta">{stripMetaLabel}</span>
+
+            <button
+              type="button"
+              aria-label={muted ? "Unmute VC voice" : "Mute VC voice"}
+              title={muted ? "Unmute VC voice" : "Mute VC voice"}
+              onClick={() => {
+                setMuted((m) => {
+                  const next = !m;
+                  if (next) {
+                    cancelAllVcAudio();
                   }
-                  setPointerActive(true);
-                  void handleStartPushToTalk();
-                }}
-                onPointerUp={() => void handleStopPushToTalk()}
-                onPointerCancel={() => void handleStopPushToTalk()}
-              >
-                {voice.isConnecting ? (
-                  <>
+                  return next;
+                });
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: muted ? "var(--dim)" : "var(--muted)",
+                padding: 4,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                flexShrink: 0,
+                borderRadius: 999,
+              }}
+            >
+              {muted ? (
+                <VolumeX size={15} aria-hidden="true" />
+              ) : (
+                <Volume2 size={15} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {audioError && (
+            <div role="alert" className="voice-error">
+              {audioError}
+            </div>
+          )}
+
+          <div className="voice-controls">
+            {isSpectator ? (
+              <>
+                {activeRound.founderTranscript && (
+                  <p className="live-caption">{activeRound.founderTranscript}</p>
+                )}
+                <div className="spectator-voice-note">
+                  <span>Watching live</span>
+                  <button
+                    type="button"
+                    className="claim-mic-link"
+                    onClick={() => onRequestClaim?.()}
+                  >
+                    I&apos;m the founder — take the mic
+                  </button>
+                </div>
+              </>
+            ) : status === "live" ? (
+              isWaitingForGrading || submitting ? (
+                <>
+                  {(activeRound.founderTranscript || draftTranscript) && (
+                    <p className="live-caption">
+                      {activeRound.founderTranscript || draftTranscript}
+                    </p>
+                  )}
+                  <button type="button" className="speak-btn" disabled>
                     <Loader2
                       size={18}
                       style={{ animation: "spin 1s linear infinite" }}
                       aria-hidden="true"
                     />
-                    Starting Mic…
-                  </>
-                ) : voice.isRecording ? (
-                  <>
-                    <Mic size={18} aria-hidden="true" /> Listening — Release to Stop
-                  </>
-                ) : (
-                  <>
-                    <Mic size={18} aria-hidden="true" /> Hold to Defend
-                  </>
-                )}
-              </button>
-            )}
-
-            {voice.error && (
-              <div
-                role="alert"
-                className="contradiction-banner"
-                style={{
-                  borderColor: "var(--red)",
-                  background: "var(--red-soft)",
-                  color: "#fca5a5",
-                }}
-              >
-                <MicOff size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
-                <span>
-                  {voice.error} — Switch to <strong>Type</strong> above to continue without a mic.
-                </span>
-              </div>
-            )}
-
-            <textarea
-              name="defenseTranscript"
-              aria-label="Your defense"
-              className="transcript-box"
-              value={draftTranscript}
-              onChange={(e) => setDraftTranscript(e.target.value)}
-              disabled={isWaitingForGrading || submitting}
-              placeholder={
-                typedMode
-                  ? "Type your defense — metrics, moat, pricing, retention…"
-                  : "Hold the button above (or hold Space) to speak — your transcript appears here…"
-              }
-            />
-
-            {submitError && (
-              <div role="alert" className="mono" style={{ fontSize: 11, color: "#ff6961" }}>
-                {submitError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={
-                isWaitingForGrading ||
-                submitting ||
-                voice.isRecording ||
-                voice.isConnecting ||
-                !draftTranscript.trim()
-              }
-              style={{ padding: "12px 16px", fontSize: 13 }}
-            >
-              {isWaitingForGrading || submitting ? (
+                    Checking your defense…
+                  </button>
+                </>
+              ) : !typedMode ? (
                 <>
-                  <Loader2
-                    size={15}
-                    style={{ animation: "spin 1s linear infinite" }}
-                    aria-hidden="true"
-                  />
-                  Checking your defense…
+                  <button
+                    type="button"
+                    className={`speak-btn${
+                      voice.isRecording
+                        ? " listening"
+                        : voice.isConnecting
+                        ? " connecting"
+                        : ""
+                    }`}
+                    onClick={handleToggleSpeak}
+                  >
+                    {voice.isConnecting ? (
+                      <>
+                        <Loader2
+                          size={18}
+                          style={{ animation: "spin 1s linear infinite" }}
+                          aria-hidden="true"
+                        />
+                        Connecting…
+                      </>
+                    ) : voice.isRecording ? (
+                      <>
+                        <Mic size={18} aria-hidden="true" />
+                        Listening…
+                      </>
+                    ) : (
+                      <>
+                        <Mic size={18} aria-hidden="true" />
+                        Speak Defense
+                      </>
+                    )}
+                  </button>
+
+                  {activeCaptionText && (
+                    <p className="live-caption">{activeCaptionText}</p>
+                  )}
+
+                  {voice.error && (
+                    <div role="alert" className="voice-error">
+                      <MicOff size={14} aria-hidden="true" />
+                      <span>{voice.error}</span>
+                    </div>
+                  )}
+
+                  {submitError && (
+                    <div role="alert" className="voice-error">
+                      {submitError}
+                    </div>
+                  )}
+
+                  <div className="voice-action-row">
+                    {(voice.isRecording || voice.isConnecting) && (
+                      <button
+                        type="button"
+                        className="send-now-pill"
+                        onClick={() => void handleStopAndSubmit(true)}
+                      >
+                        <Send size={12} aria-hidden="true" />
+                        Send now
+                      </button>
+                    )}
+
+                    {!voice.isRecording &&
+                      !voice.isConnecting &&
+                      submitError &&
+                      draftTranscript.trim() && (
+                        <button
+                          type="button"
+                          className="send-now-pill"
+                          onClick={() =>
+                            void submitTranscriptText(
+                              draftTranscript,
+                              "voice",
+                              activeRound.roundNumber
+                            )
+                          }
+                        >
+                          <Send size={12} aria-hidden="true" />
+                          Retry send
+                        </button>
+                      )}
+
+                    <button
+                      type="button"
+                      className="type-toggle-link"
+                      onClick={handleSwitchToType}
+                    >
+                      Type instead
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
-                  <Send size={15} aria-hidden="true" />
-                  Submit Defense
-                </>
-              )}
-            </button>
-          </form>
-        )}
+                  {voice.error && (
+                    <div role="alert" className="voice-error">
+                      <MicOff size={14} aria-hidden="true" />
+                      <span>
+                        {voice.error} — type your defense below to continue.
+                      </span>
+                    </div>
+                  )}
 
-        {/* Collapsible Previous Rounds Accordion */}
-        {priorRounds.length > 0 && (
-          <details className="rounds-accordion">
-            <summary className="rounds-accordion-summary">
-              <span className="mono" style={{ fontSize: 11, fontWeight: 600 }}>
-                PREVIOUS ROUNDS ({priorRounds.length})
-              </span>
-              <ChevronDown size={15} aria-hidden="true" />
-            </summary>
-            <div className="rounds-accordion-body">
-              {priorRounds.map((r) => (
-                <div key={r._id} className="round-recap-card">
-                  <div className="round-recap-head">
-                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <span className="mono" style={{ fontSize: 11, fontWeight: 700 }}>
-                        ROUND {r.roundNumber}
-                      </span>
-                      {r.contradictionFlag && (
-                        <span className="pill amber" style={{ padding: "1px 6px", fontSize: 9 }}>
-                          <AlertTriangle size={10} aria-hidden="true" /> Caught Claim
-                        </span>
-                      )}
-                    </div>
-                    {typeof r.scoreDelta === "number" && (
-                      <span
-                        className={`pill ${r.scoreDelta >= 0 ? "funded" : "cooked"}`}
-                        style={{ padding: "1px 7px", fontSize: 10 }}
-                      >
-                        {r.scoreDelta >= 0 ? `+${r.scoreDelta}` : r.scoreDelta} pts
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>
-                    <strong className="mono" style={{ fontSize: 10, color: "var(--ink)" }}>
-                      Q:{" "}
-                    </strong>
-                    {r.vcQuestion}
-                  </div>
-                  {r.founderTranscript && (
-                    <div style={{ fontSize: 12, color: "var(--ink)", lineHeight: 1.45 }}>
-                      <strong className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-                        YOU:{" "}
-                      </strong>
-                      {r.founderTranscript}
+                  <form className="type-composer" onSubmit={handleTypedSubmit}>
+                    <textarea
+                      name="defenseTranscript"
+                      aria-label="Your defense"
+                      className="type-textarea"
+                      value={draftTranscript}
+                      onChange={(e) => setDraftTranscript(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (
+                          (e.metaKey || e.ctrlKey) &&
+                          e.key === "Enter" &&
+                          draftTranscript.trim()
+                        ) {
+                          e.preventDefault();
+                          void submitTranscriptText(
+                            draftTranscript,
+                            "text",
+                            activeRound.roundNumber
+                          );
+                        }
+                      }}
+                      placeholder="Type your defense — metrics, moat, pricing, retention…"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      className="type-send-btn"
+                      disabled={!draftTranscript.trim() || submitting}
+                    >
+                      Send →
+                    </button>
+                  </form>
+
+                  {submitError && (
+                    <div role="alert" className="voice-error">
+                      {submitError}
                     </div>
                   )}
-                  {r.judgeNote && (
-                    <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>
-                      <strong className="mono" style={{ fontSize: 10, color: "var(--ink)" }}>
-                        NOTE:{" "}
-                      </strong>
-                      {r.judgeNote}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </details>
-        )}
-      </div>
+
+                  <div className="voice-action-row">
+                    <button
+                      type="button"
+                      className="type-toggle-link"
+                      onClick={handleSwitchToVoice}
+                    >
+                      Use voice instead
+                    </button>
+                  </div>
+                </>
+              )
+            ) : (
+              activeRound.founderTranscript && (
+                <p className="live-caption">{activeRound.founderTranscript}</p>
+              )
+            )}
+          </div>
+        </>
+      )}
     </section>
   );
 }

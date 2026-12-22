@@ -1,18 +1,6 @@
 import * as Sentry from "@sentry/react";
 import { useMutation, useQuery } from "convex/react";
-import {
-  ArrowRight,
-  Flame,
-  Globe,
-  Loader2,
-  LogIn,
-  LogOut,
-  Mic,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  Tv,
-} from "lucide-react";
+import { ArrowRight, Loader2, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
@@ -36,6 +24,19 @@ function getOrCreateClientKey(): string {
   }
 }
 
+function unlockAudioContext(): void {
+  try {
+    const w = window as Window & { webkitAudioContext?: typeof AudioContext };
+    const Ctx = window.AudioContext || w.webkitAudioContext;
+    if (!Ctx) return;
+    const ac = new Ctx();
+    void ac.resume().catch(() => {});
+    window.setTimeout(() => void ac.close().catch(() => {}), 500);
+  } catch {
+    // Ignore browsers blocking AudioContext initialization
+  }
+}
+
 function formatArenaSummary(arena: {
   url: string;
   hostname: string;
@@ -52,6 +53,21 @@ function formatArenaSummary(arena: {
     return `Live pitch interrogation for ${arena.hostname}`;
   }
   return candidate;
+}
+
+function formatArenaVerdict(arena: {
+  status: string;
+  verdict?: "funded" | "on_the_fence" | "cooked";
+}): { dotClass: string; label: string } {
+  if (arena.status === "finished" && arena.verdict) {
+    if (arena.verdict === "funded") return { dotClass: "funded", label: "Funded" };
+    if (arena.verdict === "on_the_fence") return { dotClass: "on_the_fence", label: "On the Fence" };
+    return { dotClass: "cooked", label: "Cooked" };
+  }
+  if (arena.status === "error") {
+    return { dotClass: "error", label: "Error" };
+  }
+  return { dotClass: "live", label: "Live" };
 }
 
 interface HomeProps {
@@ -73,17 +89,19 @@ export function Home({ onOpenArena }: HomeProps) {
   });
 
   useEffect(() => {
-    document.title = "HOTSEAT — Live AI VC Pitch Interrogation";
+    document.title = "HOTSEAT — Pitch an AI VC. Live.";
   }, []);
 
   const launchTarget = async (targetUrl: string) => {
     const clean = targetUrl.trim();
     if (!clean) {
-      setError("Paste a startup URL or select one of the live targets below.");
+      setError("Drop a startup URL or pick one below.");
       inputRef.current?.focus();
       return;
     }
     if (launching) return;
+
+    unlockAudioContext();
     setError(null);
     setLaunching(true);
     try {
@@ -101,182 +119,135 @@ export function Home({ onOpenArena }: HomeProps) {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    await launchTarget(urlInput);
+    void launchTarget(urlInput);
   };
-
-  const liveCount =
-    arenas?.filter((a) => a.status === "live" || a.status === "scouting").length ?? 0;
 
   return (
     <div>
-      <header className="studio-header">
-        <div className="header-left">
-          <div className="brand-mark">
-            <span className={`on-air-dot ${liveCount > 0 ? "" : "idle"}`} aria-hidden="true" />
-            <Flame size={17} color="#FF3B30" aria-hidden="true" />
-            <span translate="no">HOTSEAT</span>
-          </div>
+      <header className="topbar">
+        <div className="topbar-left">
+          <a href="/" className="topbar-brand" translate="no">
+            HOTSEAT
+          </a>
         </div>
 
-        <div className="header-actions">
-          {arenas && (
-            <span className={`pill ${liveCount > 0 ? "live" : ""}`} style={{ fontSize: 10 }}>
-              {liveCount > 0 ? `${liveCount} LIVE` : `${arenas.length} ARENAS`}
-            </span>
-          )}
+        <div className="topbar-right">
           {auth.configured &&
             (auth.isAuthenticated ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void auth.signOut()}
-              >
-                <ShieldCheck size={14} color="#10B981" aria-hidden="true" />
-                <span className="hide-mobile">{auth.userEmail || "Signed In"}</span>
-                <LogOut size={13} aria-hidden="true" />
-              </button>
+              <>
+                {auth.userEmail && (
+                  <span
+                    className="hide-mobile"
+                    style={{ fontSize: 13, color: "var(--ink-muted)" }}
+                  >
+                    {auth.userEmail}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="topbar-signin"
+                  onClick={() => void auth.signOut()}
+                >
+                  Sign Out
+                </button>
+              </>
             ) : (
               <button
                 type="button"
-                className="btn"
+                className="topbar-signin"
                 onClick={() => void auth.signIn()}
               >
-                <LogIn size={14} aria-hidden="true" />
-                <span>Sign In</span>
+                Sign In
               </button>
             ))}
         </div>
       </header>
 
-      <main className="home-shell">
-        <section className="hero-panel">
-          <div className="hero-kicker">
-            <Tv size={13} aria-hidden="true" />
-            LIVE AI VC PITCH INTERROGATION · NO SIGN-UP REQUIRED
-          </div>
-          <h1 className="hero-title">
-            Drop any startup URL. Step into the{" "}
-            <span style={{ color: "var(--red)" }}>HOTSEAT</span>.
-          </h1>
-          <p className="hero-subtitle">
-            An AI VC opens your live site, pulls real Reddit &amp; competitor
-            proof, grills your weakest claim by voice, and catches contradictions
-            across 3 live rounds in front of a live audience.
+      <main className="home-main">
+        <section className="hero-stage">
+          <h1 className="hero-headline">Pitch an AI VC. Live.</h1>
+          <p className="hero-subhead">
+            Drop your startup URL. It reads your site, pulls receipts, and grills you.
           </p>
 
-          <form className="url-launch-form" onSubmit={handleSubmit}>
-            <div className="url-input-wrap">
-              <Globe size={17} color="#8B92A0" aria-hidden="true" />
-              <input
-                ref={inputRef}
-                type="text"
-                name="startupUrl"
-                autoComplete="off"
-                spellCheck={false}
-                className="url-input"
-                value={urlInput}
-                onChange={(e) => {
-                  setUrlInput(e.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="https://your-startup.com…"
-                aria-label="Startup URL"
-                disabled={launching}
-              />
-            </div>
+          <form className="command-bar" onSubmit={handleSubmit}>
+            <input
+              ref={inputRef}
+              type="text"
+              name="startupUrl"
+              autoComplete="off"
+              spellCheck={false}
+              className="command-input"
+              value={urlInput}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="your-startup.com"
+              aria-label="Startup URL"
+              disabled={launching}
+            />
             <button
               type="submit"
-              className="btn btn-primary"
+              className="command-submit"
               disabled={launching}
-              style={{ padding: "0 22px", minHeight: 48 }}
             >
               {launching ? (
                 <>
-                  <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
-                  Launching…
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                  <span>Starting</span>
                 </>
               ) : (
                 <>
-                  <Flame size={16} aria-hidden="true" /> Enter Hotseat
+                  <span>Enter</span>
+                  <ArrowRight size={15} aria-hidden="true" />
                 </>
               )}
             </button>
           </form>
 
           {error && (
-            <div
-              role="alert"
-              aria-live="polite"
-              className="mono"
-              style={{ color: "#ff6961", fontSize: 12, marginTop: 10 }}
-            >
+            <p role="alert" aria-live="polite" className="home-error">
               {error}
-            </div>
+            </p>
           )}
 
-          <div className="preset-row">
-            <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-              ONE-CLICK LIVE TARGETS:
-            </span>
-            {PRESET_TARGETS.map((p) => (
-              <button
-                key={p.url}
-                type="button"
-                className="preset-chip"
-                disabled={launching}
-                onClick={() => {
-                  setUrlInput(p.url);
-                  void launchTarget(p.url);
-                }}
+          <div className="preset-links">
+            <span>Try:</span>
+            {PRESET_TARGETS.map((preset, idx) => (
+              <span
+                key={preset.url}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
               >
-                <Sparkles size={12} color="#FF3B30" aria-hidden="true" />
-                {p.label}
-              </button>
+                {idx > 0 && (
+                  <span className="preset-sep" aria-hidden="true">
+                    ·
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="preset-link"
+                  disabled={launching}
+                  onClick={() => {
+                    setUrlInput(preset.url);
+                    void launchTarget(preset.url);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              </span>
             ))}
           </div>
         </section>
 
-        <section className="pipeline-strip pipeline-strip-3" aria-label="How Hotseat works">
-          <div className="pipeline-node">
-            <div className="pipeline-node-title">
-              <span>01 · We inspect your live site</span>
-              <Globe size={14} color="#10B981" aria-hidden="true" />
-            </div>
-            <div className="pipeline-node-desc">
-              Opens your real landing page to lock onto your boldest headline and positioning.
-            </div>
-          </div>
-          <div className="pipeline-node">
-            <div className="pipeline-node-title">
-              <span>02 · We pull real Reddit &amp; rival proof</span>
-              <Search size={14} color="#F59E0B" aria-hidden="true" />
-            </div>
-            <div className="pipeline-node-desc">
-              Surfaces actual user complaints, pricing pressure, and competing alternatives.
-            </div>
-          </div>
-          <div className="pipeline-node">
-            <div className="pipeline-node-title">
-              <span>03 · Defend your pitch live by voice</span>
-              <Mic size={14} color="#FF3B30" aria-hidden="true" />
-            </div>
-            <div className="pipeline-node-desc">
-              Answer 3 tough rounds out loud or by typing while we track contradictions and votes.
-            </div>
-          </div>
-        </section>
+        <section className="gallery-section" aria-label="Recent arenas">
+          <div className="gallery-head">
+            <h2 className="gallery-title">Recent arenas</h2>
 
-        <section className="feed-section">
-          <div className="feed-header">
-            <h2 className="feed-title">
-              <span className={`on-air-dot ${liveCount > 0 ? "" : "idle"}`} aria-hidden="true" />
-              Live &amp; Recent Arenas
-            </h2>
-
-            <div className="search-box">
-              <Search size={13} color="#8B92A0" aria-hidden="true" />
+            <div className="gallery-search">
+              <Search size={14} aria-hidden="true" />
               <input
                 type="text"
                 name="arenaSearch"
@@ -284,55 +255,29 @@ export function Home({ onOpenArena }: HomeProps) {
                 spellCheck={false}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Filter by domain…"
+                placeholder="Filter by domain"
                 aria-label="Filter arenas by domain"
               />
             </div>
           </div>
 
           {arenas === undefined ? (
-            <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-              Loading live arenas…
-            </div>
+            <div className="gallery-state">Loading arenas…</div>
           ) : arenas.length === 0 ? (
-            <div
-              className="receipt-item"
-              style={{ padding: 24, textAlign: "center", color: "var(--muted)" }}
-            >
-              No matching arenas yet. Drop a URL above or pick a live target to start a broadcast.
+            <div className="gallery-state">
+              No matching arenas yet. Drop a startup URL above to start one.
             </div>
           ) : (
-            <div className="arena-grid">
+            <div className="gallery-grid">
               {arenas.map((arena) => {
-                const badgeClass =
-                  arena.status === "finished" && arena.verdict
-                    ? arena.verdict
-                    : arena.status === "error"
-                    ? "cooked"
-                    : "live";
-                const badgeLabel =
-                  arena.status === "finished" && arena.verdict
-                    ? arena.verdict.replace(/_/g, " ")
-                    : arena.status === "scouting"
-                    ? "PREPARING"
-                    : arena.status === "live"
-                    ? `R${arena.currentRound}/3 LIVE`
-                    : "ERROR";
-
-                const ctaLabel =
-                  arena.status === "finished"
-                    ? "View Verdict"
-                    : arena.status === "error"
-                    ? "Retry"
-                    : "Join Live";
-
+                const { dotClass, label } = formatArenaVerdict(arena);
                 const href = `/arena/${arena.slug}`;
 
                 return (
                   <a
                     key={arena._id}
                     href={href}
-                    className="arena-card"
+                    className="gallery-tile"
                     onClick={(e) => {
                       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                         e.preventDefault();
@@ -340,52 +285,26 @@ export function Home({ onOpenArena }: HomeProps) {
                       }
                     }}
                   >
-                    <div>
-                      <div className="arena-card-top">
-                        <div style={{ minWidth: 0 }}>
-                          <div className="arena-host" translate="no">
-                            {arena.hostname}
-                          </div>
-                          <div
-                            className="mono"
-                            style={{
-                              fontSize: 10,
-                              color: "var(--dim)",
-                              marginTop: 3,
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 6,
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            <span>/{arena.slug}</span>
-                            {arena.source === "photon" && (
-                              <span
-                                className="pill"
-                                style={{ padding: "1px 5px", fontSize: 9 }}
-                              >
-                                PHOTON
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <span className={`pill ${badgeClass}`} style={{ fontSize: 10 }}>
-                          {badgeLabel}
-                        </span>
-                      </div>
-                      <p className="arena-headline">{formatArenaSummary(arena)}</p>
+                    <div className="gallery-tile-head">
+                      <span className="gallery-tile-domain" translate="no">
+                        {arena.hostname}
+                      </span>
+                      <span className="gallery-tile-score">{arena.score}</span>
                     </div>
 
-                    <div className="arena-card-footer">
+                    <p className="gallery-tile-summary">
+                      {formatArenaSummary(arena)}
+                    </p>
+
+                    <div className="gallery-tile-meta">
+                      <span
+                        className={`verdict-dot ${dotClass}`}
+                        aria-hidden="true"
+                      />
+                      <span>{label}</span>
+                      <span aria-hidden="true">·</span>
                       <span>
-                        SCORE{" "}
-                        <strong style={{ color: "var(--ink)" }}>
-                          {arena.score}/100
-                        </strong>{" "}
-                        · {arena.fundVotes} Fund · {arena.passVotes} Pass
-                      </span>
-                      <span className="arena-cta">
-                        {ctaLabel} <ArrowRight size={13} aria-hidden="true" />
+                        {arena.fundVotes} Fund · {arena.passVotes} Pass
                       </span>
                     </div>
                   </a>

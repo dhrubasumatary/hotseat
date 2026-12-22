@@ -2,7 +2,6 @@
 
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import {
   createAnchorSession,
@@ -18,6 +17,55 @@ import { checkPriorClaims, storeFounderClaim } from "./partners/supermemory";
 import { scoutTargetReceipts } from "./partners/treg";
 
 const ANCHOR_MAX_HOLD_MS = 8 * 60 * 1000;
+
+export const synthesizeAndAttachRoundAudio = internalAction({
+  args: {
+    arenaId: v.id("arenas"),
+    roundNumber: v.number(),
+    vcQuestion: v.string(),
+  },
+  handler: async (ctx, args): Promise<void> => {
+    try {
+      const ttsResult = await synthesizeVcVoice(ctx, args.vcQuestion);
+      if (ttsResult.storageId) {
+        await ctx.runMutation(internal.arenas.attachRoundAudio, {
+          arenaId: args.arenaId,
+          roundNumber: args.roundNumber,
+          vcAudioStorageId: ttsResult.storageId,
+        });
+        await ctx.runMutation(internal.arenas.recordEvent, {
+          arenaId: args.arenaId,
+          partner: "assemblyai",
+          message: `Generated Round ${args.roundNumber} VC voice (${
+            ttsResult.model ?? "assemblyai-tts-1-1"
+          }, ${
+            ttsResult.durationMs
+              ? `${(ttsResult.durationMs / 1000).toFixed(1)}s`
+              : "wav"
+          }, ${ttsResult.billedChars ?? args.vcQuestion.length} chars).`,
+        });
+      } else {
+        await ctx.runMutation(internal.arenas.recordEvent, {
+          arenaId: args.arenaId,
+          partner: "assemblyai",
+          message: `Round ${args.roundNumber} TTS skipped (${
+            ttsResult.error ?? "unavailable"
+          }); text question ready.`,
+        });
+      }
+    } catch (err) {
+      await ctx
+        .runMutation(internal.arenas.recordEvent, {
+          arenaId: args.arenaId,
+          partner: "assemblyai",
+          message: `Round ${args.roundNumber} TTS error (${
+            err instanceof Error ? err.message : String(err)
+          }); text question ready.`,
+        })
+        .catch(() => {});
+    }
+  },
+});
 
 export const startAnchorLiveSession = internalAction({
   args: {
@@ -235,7 +283,7 @@ export const scoutAndOpenArena = internalAction({
         receipts: receiptsForLlm,
       });
 
-      // Open Round 1 immediately so the founder reads the VC grill while TTS-1.1 finishes
+      // Open Round 1 immediately and synthesize TTS-1.1 asynchronously
       await ctx.runMutation(internal.arenas.openArenaWithRoundOne, {
         arenaId: arena._id,
         pageHeadline,
@@ -245,27 +293,15 @@ export const scoutAndOpenArena = internalAction({
         targetWeakness: grill.targetWeakness,
       });
 
-      const ttsResult = await synthesizeVcVoice(ctx, grill.vcQuestion);
-      if (ttsResult.storageId) {
-        await ctx.runMutation(internal.arenas.attachRoundAudio, {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.pipeline.synthesizeAndAttachRoundAudio,
+        {
           arenaId: arena._id,
           roundNumber: 1,
-          vcAudioStorageId: ttsResult.storageId,
-        });
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "assemblyai",
-          message: `Generated VC voice (${ttsResult.model ?? "assemblyai-tts-1-1"}, ${
-            ttsResult.durationMs ? `${(ttsResult.durationMs / 1000).toFixed(1)}s` : "wav"
-          }, ${ttsResult.billedChars ?? grill.vcQuestion.length} chars).`,
-        });
-      } else {
-        await ctx.runMutation(internal.arenas.recordEvent, {
-          arenaId: arena._id,
-          partner: "assemblyai",
-          message: `AssemblyAI TTS unavailable (${ttsResult.error ?? "unknown"}); text question ready.`,
-        });
-      }
+          vcQuestion: grill.vcQuestion,
+        }
+      );
     } catch (err) {
       await ctx.runMutation(internal.arenas.markArenaError, {
         arenaId: args.arenaId,
@@ -379,31 +415,7 @@ export const gradeAndNextRound = internalAction({
 
       const supermemoryStatus: "indexed" | "queued" | "failed" = smWrite.status;
 
-      // 3. Synthesize next VC audio if not final round
-      const ttsNext = grade.nextVcQuestion
-        ? await synthesizeVcVoice(ctx, grade.nextVcQuestion)
-        : null;
-
-      let nextVcAudioStorageId: Id<"_storage"> | undefined;
-      if (ttsNext) {
-        if (ttsNext.storageId) {
-          nextVcAudioStorageId = ttsNext.storageId;
-          await ctx.runMutation(internal.arenas.recordEvent, {
-            arenaId: arena._id,
-            partner: "assemblyai",
-            message: `Synthesized Round ${args.roundNumber + 1} VC audio (${
-              ttsNext.durationMs ? `${(ttsNext.durationMs / 1000).toFixed(1)}s` : "wav"
-            }).`,
-          });
-        } else {
-          await ctx.runMutation(internal.arenas.recordEvent, {
-            arenaId: arena._id,
-            partner: "assemblyai",
-            message: `Round ${args.roundNumber + 1} TTS skipped (${ttsNext.error ?? "error"}).`,
-          });
-        }
-      }
-
+      // 3. Advance round immediately so Verdict Beat & Round N+1 appear without waiting for TTS
       await ctx.runMutation(internal.arenas.applyRoundGradeAndAdvance, {
         arenaId: arena._id,
         roundNumber: args.roundNumber,
@@ -413,9 +425,22 @@ export const gradeAndNextRound = internalAction({
         supermemoryStatus,
         nextVcQuestion: grade.nextVcQuestion ?? undefined,
         nextTargetWeakness: grade.nextTargetWeakness ?? undefined,
-        nextVcAudioStorageId,
+        nextVcAudioStorageId: undefined,
         verdict: grade.verdict ?? undefined,
       });
+
+      // 4. Synthesize Round N+1 VC audio asynchronously in the background
+      if (args.roundNumber < 3 && grade.nextVcQuestion) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.pipeline.synthesizeAndAttachRoundAudio,
+          {
+            arenaId: arena._id,
+            roundNumber: args.roundNumber + 1,
+            vcQuestion: grade.nextVcQuestion,
+          }
+        );
+      }
     } catch (err) {
       await ctx.runMutation(internal.arenas.markArenaError, {
         arenaId: args.arenaId,

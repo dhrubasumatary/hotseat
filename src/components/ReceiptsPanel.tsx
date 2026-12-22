@@ -1,14 +1,5 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  Receipt,
-  ThumbsDown,
-  ThumbsUp,
-  XCircle,
-} from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
+import { useMemo, useState } from "react";
 
 interface ReceiptRow {
   _id: string;
@@ -34,6 +25,7 @@ interface ReceiptsPanelProps {
   passVotes: number;
   onCastVote: (choice: "fund" | "pass") => void;
   myVote: "fund" | "pass" | null;
+  isSpectator: boolean;
 }
 
 function getSourceDomain(url?: string): string | null {
@@ -53,38 +45,174 @@ export function ReceiptsPanel({
   passVotes,
   onCastVote,
   myVote,
+  isSpectator,
 }: ReceiptsPanelProps) {
-  const [activeTab, setActiveTab] = useState<"market" | "claims">("market");
+  const [activeTab, setActiveTab] = useState<"receipts" | "contradictions">(
+    "receipts"
+  );
+
+  const marketReceipts = useMemo(
+    () => receipts.filter((r) => r.kind !== "memory"),
+    [receipts]
+  );
+
+  const contradictions = useMemo(() => {
+    const items: Array<{ id: string; title: string; detail: string }> = [];
+    const seenDetails = new Set<string>();
+
+    for (const r of receipts) {
+      if (r.kind !== "memory") continue;
+      const key = r.snippet.trim().toLowerCase();
+      seenDetails.add(key);
+      items.push({ id: r._id, title: r.title, detail: r.snippet });
+    }
+
+    for (const round of rounds) {
+      if (!round.contradictionFlag) continue;
+      const key = round.contradictionFlag.trim().toLowerCase();
+      if (seenDetails.has(key)) continue;
+      seenDetails.add(key);
+      items.push({
+        id: `round-${round._id}`,
+        title: `Round ${round.roundNumber} contradiction`,
+        detail: round.contradictionFlag,
+      });
+    }
+
+    return items;
+  }, [receipts, rounds]);
+
+  const hasContradictions = contradictions.length > 0;
+  const currentTab = hasContradictions ? activeTab : "receipts";
 
   const totalVotes = fundVotes + passVotes;
   const fundPct = totalVotes > 0 ? Math.round((fundVotes / totalVotes) * 100) : 50;
   const passPct = 100 - fundPct;
 
-  const memoryReceipts = receipts.filter((r) => r.kind === "memory");
-  const marketReceipts = receipts.filter((r) => r.kind !== "memory");
-  const spokenRounds = rounds.filter((r) => Boolean(r.founderTranscript));
-  const caughtCount = memoryReceipts.length;
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
-      {/* Audience Verdict Card */}
-      <section className="pane">
-        <div className="pane-header">
-          <span>AUDIENCE VERDICT</span>
-          <span className="mono" style={{ fontSize: 10 }}>
-            {totalVotes} {totalVotes === 1 ? "VOTE" : "VOTES"}
-          </span>
-        </div>
-        <div className="pane-body" style={{ gap: 10 }}>
-          <div className="vote-bar-track">
-            <div className="vote-bar-fund" style={{ width: `${fundPct}%` }} />
-            <div className="vote-bar-pass" style={{ width: `${passPct}%` }} />
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+      <section className="rail-section" aria-label="Evidence">
+        {hasContradictions && (
+          <div className="evidence-tabs" role="tablist" aria-label="Evidence views">
             <button
               type="button"
-              className={`btn ${myVote === "fund" ? "btn-emerald" : ""}`}
+              role="tab"
+              aria-selected={currentTab === "receipts"}
+              className={`evidence-tab ${currentTab === "receipts" ? "active" : ""}`}
+              onClick={() => setActiveTab("receipts")}
+            >
+              Receipts{marketReceipts.length > 0 ? ` (${marketReceipts.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currentTab === "contradictions"}
+              className={`evidence-tab ${
+                currentTab === "contradictions" ? "active" : ""
+              }`}
+              onClick={() => setActiveTab("contradictions")}
+            >
+              Contradictions ({contradictions.length})
+            </button>
+          </div>
+        )}
+
+        {currentTab === "receipts" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {marketReceipts.map((r) => {
+              const domain = getSourceDomain(r.sourceUrl);
+              const sourceLabel = domain ? `${r.kind} · ${domain}` : r.kind;
+              return (
+                <div key={r._id} className="evidence-row">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <span className="evidence-source">{sourceLabel}</span>
+                    {r.sourceUrl && (
+                      <a
+                        href={r.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Open source for ${r.title}`}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 3,
+                          fontSize: 11,
+                          color: "var(--muted)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <ExternalLink size={11} aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+                  <p className="evidence-quote">{r.snippet || r.title}</p>
+                </div>
+              );
+            })}
+
+            {marketReceipts.length === 0 && (
+              <div className="evidence-row">
+                <p className="evidence-quote" style={{ color: "var(--muted)" }}>
+                  {status === "scouting"
+                    ? "Searching Reddit & competitor reviews…"
+                    : "No public reviews surfaced for this domain yet."}
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {contradictions.map((item) => (
+              <div key={item.id} className="evidence-row">
+                <span
+                  className="evidence-source"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    color: "var(--amber)",
+                  }}
+                >
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  <span>{item.title}</span>
+                </span>
+                <p className="evidence-quote">{item.detail}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="crowd-bar" aria-label="Audience verdict">
+        <div className="crowd-header">
+          <span>Audience</span>
+          <span className="mono tabular">
+            {fundVotes} Fund · {passVotes} Pass
+          </span>
+        </div>
+
+        <div
+          className="crowd-track"
+          role="img"
+          aria-label={`${fundVotes} Fund votes and ${passVotes} Pass votes`}
+        >
+          <div className="crowd-fill-fund" style={{ width: `${fundPct}%` }} />
+          <div className="crowd-fill-pass" style={{ width: `${passPct}%` }} />
+        </div>
+
+        {isSpectator ? (
+          <div className="crowd-actions">
+            <button
+              type="button"
+              className={`crowd-btn fund ${myVote === "fund" ? "active" : ""}`}
+              aria-pressed={myVote === "fund"}
               onClick={() => onCastVote("fund")}
             >
               <ThumbsUp size={13} aria-hidden="true" />
@@ -92,218 +220,26 @@ export function ReceiptsPanel({
             </button>
             <button
               type="button"
-              className="btn"
-              style={
-                myVote === "pass"
-                  ? {
-                      background: "var(--red-soft)",
-                      borderColor: "var(--red)",
-                      color: "#ff6961",
-                    }
-                  : undefined
-              }
+              className={`crowd-btn pass ${myVote === "pass" ? "active" : ""}`}
+              aria-pressed={myVote === "pass"}
               onClick={() => onCastVote("pass")}
             >
               <ThumbsDown size={13} aria-hidden="true" />
               <span>Pass ({passVotes})</span>
             </button>
           </div>
-        </div>
-      </section>
-
-      {/* Market Proof & Caught Claims Tabbed Panel */}
-      <section className="pane">
-        <div className="pane-header">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Receipt size={13} color="#F59E0B" aria-hidden="true" />
-            MARKET PROOF
-          </span>
-          <div className="segmented" role="tablist" aria-label="Evidence tabs">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "market"}
-              className={`segmented-btn ${activeTab === "market" ? "active" : ""}`}
-              onClick={() => setActiveTab("market")}
-            >
-              Market Proof ({marketReceipts.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "claims"}
-              className={`segmented-btn ${activeTab === "claims" ? "active" : ""}`}
-              onClick={() => setActiveTab("claims")}
-            >
-              Caught Claims{caughtCount > 0 ? ` (${caughtCount})` : ""}
-            </button>
-          </div>
-        </div>
-
-        <div className="pane-body">
-          {activeTab === "market" ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {marketReceipts.map((r) => {
-                const domain = getSourceDomain(r.sourceUrl);
-                return (
-                  <div key={r._id} className="receipt-item">
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <span
-                          className={`pill ${
-                            r.kind === "reddit"
-                              ? "live"
-                              : r.kind === "pricing"
-                              ? "amber"
-                              : "funded"
-                          }`}
-                          style={{ padding: "1px 6px", fontSize: 10 }}
-                        >
-                          {r.kind}
-                        </span>
-                        {domain && (
-                          <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>
-                            {domain}
-                          </span>
-                        )}
-                      </div>
-                      {r.sourceUrl && (
-                        <a
-                          href={r.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`Open source for ${r.title}`}
-                          className="mono"
-                          style={{
-                            fontSize: 10,
-                            color: "var(--muted)",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 3,
-                          }}
-                        >
-                          Source <ExternalLink size={10} aria-hidden="true" />
-                        </a>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink)" }}>
-                      {r.title}
-                    </div>
-                    <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>
-                      {r.snippet}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {marketReceipts.length === 0 && (
-                <div className="receipt-item" style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {status === "scouting"
-                    ? "Searching Reddit discussions and competitor reviews…"
-                    : "No public Reddit discussions or competitor hits surfaced for this domain yet."}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {memoryReceipts.map((m) => (
-                <div key={m._id} className="receipt-item memory">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: "#fcd34d",
-                    }}
-                  >
-                    <AlertTriangle size={13} aria-hidden="true" />
-                    {m.title}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--ink)", lineHeight: 1.45 }}>
-                    {m.snippet}
-                  </div>
-                </div>
-              ))}
-
-              {spokenRounds.map((sr) => (
-                <div key={sr._id} className="receipt-item">
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <span className="mono" style={{ fontSize: 10, color: "var(--ink)", fontWeight: 700 }}>
-                      ROUND {sr.roundNumber} CLAIM
-                    </span>
-                    {sr.supermemoryStatus === "indexed" && (
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 10,
-                          color: "var(--emerald)",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                        }}
-                      >
-                        <CheckCircle2 size={11} aria-hidden="true" /> Indexed
-                      </span>
-                    )}
-                    {sr.supermemoryStatus === "queued" && (
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 10,
-                          color: "var(--amber)",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                        }}
-                      >
-                        <Clock size={11} aria-hidden="true" /> Queued
-                      </span>
-                    )}
-                    {sr.supermemoryStatus === "failed" && (
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 10,
-                          color: "#ff6961",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                        }}
-                      >
-                        <XCircle size={11} aria-hidden="true" /> Not indexed
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>
-                    {sr.founderTranscript}
-                  </div>
-                </div>
-              ))}
-
-              {memoryReceipts.length === 0 && spokenRounds.length === 0 && (
-                <div className="receipt-item" style={{ fontSize: 12, color: "var(--muted)" }}>
-                  Every defense you deliver is logged and cross-checked for contradictions in later rounds.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        ) : (
+          <p
+            style={{
+              margin: 0,
+              fontSize: 11,
+              color: "var(--muted)",
+              lineHeight: 1.4,
+            }}
+          >
+            Crowd sentiment — you can&apos;t vote on your own pitch
+          </p>
+        )}
       </section>
     </div>
   );
