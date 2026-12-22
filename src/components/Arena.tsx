@@ -21,22 +21,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useOptionalAuth } from "../auth/AuthBridge";
 import { getOrCreateClientKey } from "../utils/clientKey";
-import { getPersona } from "../utils/personas";
-import { ConfettiBurst } from "./ConfettiBurst";
+import { playOnAirGong, playVerdict } from "../utils/soundFx";
 import { InspectorDrawer } from "./InspectorDrawer";
 import { LiveBrowserPane } from "./LiveBrowserPane";
-import { PersonaAvatar } from "./PersonaAvatar";
 import { ReceiptsPanel } from "./ReceiptsPanel";
 import { ScoreCardModal, exportVerdictPng } from "./ScoreCardModal";
-import { VoiceDesk, type VoiceDeskHandle } from "./VoiceDesk";
-import {
-  playContradiction,
-  playOnAirGong,
-  playScoreDown,
-  playScoreUp,
-  playStampSlam,
-  playVerdict,
-} from "../utils/soundFx";
+import { VoiceDesk } from "./VoiceDesk";
 
 interface ArenaProps {
   slug: string;
@@ -47,24 +37,6 @@ interface ArenaProps {
 interface ClaimBanner {
   text: string;
   tone: "success" | "error";
-}
-
-interface VerdictBeatState {
-  roundNumber: number;
-  scoreDelta: number;
-  judgeNote: string;
-  shortPunchline?: string;
-  contradictionFlag?: string;
-  currentTranscript?: string;
-  priorRoundNumber?: number;
-  priorTranscript?: string;
-}
-
-function getDealStakesLabel(score: number): string {
-  if (score >= 85) return "$10M LEAD";
-  if (score >= 70) return "$5M SEED";
-  if (score >= 45) return "$2M SEED";
-  return "$0 PULLED";
 }
 
 function toEmbedViewerUrl(rawUrl?: string): string | undefined {
@@ -79,41 +51,6 @@ function toEmbedViewerUrl(rawUrl?: string): string | undefined {
   } catch {
     return rawUrl;
   }
-}
-
-function findBestPriorRound<
-  T extends { roundNumber: number; founderTranscript?: string }
->(rounds: T[], targetRoundNumber: number, contradictionFlag?: string): T | undefined {
-  const candidates = rounds.filter(
-    (r) => r.roundNumber < targetRoundNumber && Boolean(r.founderTranscript)
-  );
-  if (candidates.length === 0) return undefined;
-  if (candidates.length === 1 || !contradictionFlag) {
-    return candidates[candidates.length - 1];
-  }
-  const flagTokens = new Set(
-    contradictionFlag
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 4)
-  );
-  let best = candidates[candidates.length - 1];
-  let bestScore = -1;
-  for (const c of candidates) {
-    const words = (c.founderTranscript || "")
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 4);
-    let overlap = 0;
-    for (const w of words) {
-      if (flagTokens.has(w)) overlap += 1;
-    }
-    if (overlap >= bestScore) {
-      bestScore = overlap;
-      best = c;
-    }
-  }
-  return best;
 }
 
 export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
@@ -136,23 +73,13 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   } | null>(null);
   const [claimMessage, setClaimMessage] = useState<ClaimBanner | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [verdictBeat, setVerdictBeat] = useState<VerdictBeatState | null>(null);
   const [muted, setMuted] = useState(false);
-  const [shakeMode, setShakeMode] = useState<"soft" | "hard" | null>(null);
-  const [sirenFlash, setSirenFlash] = useState(false);
-  const [confettiKey, setConfettiKey] = useState(0);
 
   const prevScoreRef = useRef<number | null>(null);
   const prevStatusRef = useRef<string | null>(null);
-  const prevRoundRef = useRef<number | null>(null);
   const mutedRef = useRef(muted);
-  const seenJudgedRoundsRef = useRef<Set<number>>(new Set());
   const autoClaimStartedRef = useRef(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const voiceDeskRef = useRef<VoiceDeskHandle | null>(null);
-  const playVerdictTimerRef = useRef<number | null>(null);
-  const shakeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -164,33 +91,9 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
   const events = data?.events ?? [];
   const challengedRun = data?.challengedRun ?? null;
 
-  const triggerShake = (mode: "soft" | "hard", flashSiren = false) => {
-    if (shakeTimerRef.current !== null) {
-      window.clearTimeout(shakeTimerRef.current);
-    }
-    setShakeMode(mode);
-    if (flashSiren) setSirenFlash(true);
-    shakeTimerRef.current = window.setTimeout(() => {
-      setShakeMode(null);
-      setSirenFlash(false);
-      shakeTimerRef.current = null;
-    }, 620);
-  };
-
-  // Reset per-arena state cleanly when navigating between slugs
   useEffect(() => {
-    if (playVerdictTimerRef.current !== null) {
-      window.clearTimeout(playVerdictTimerRef.current);
-      playVerdictTimerRef.current = null;
-    }
-    if (shakeTimerRef.current !== null) {
-      window.clearTimeout(shakeTimerRef.current);
-      shakeTimerRef.current = null;
-    }
     prevScoreRef.current = null;
     prevStatusRef.current = null;
-    prevRoundRef.current = null;
-    seenJudgedRoundsRef.current = new Set();
     autoClaimStartedRef.current = false;
     setMyVote(null);
     setShowModal(false);
@@ -199,31 +102,16 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     setMobileTab("stage");
     setClaimMessage(null);
     setScoreDeltaFlash(null);
-    setVerdictBeat(null);
-    setShakeMode(null);
-    setSirenFlash(false);
-    return () => {
-      if (playVerdictTimerRef.current !== null) {
-        window.clearTimeout(playVerdictTimerRef.current);
-        playVerdictTimerRef.current = null;
-      }
-      if (shakeTimerRef.current !== null) {
-        window.clearTimeout(shakeTimerRef.current);
-        shakeTimerRef.current = null;
-      }
-    };
   }, [slug]);
 
-  // Dynamic document title (synced with Home.tsx on unmount)
   useEffect(() => {
     if (!arena) return;
     document.title = `HOTSEAT — ${arena.hostname}`;
     return () => {
-      document.title = "HOTSEAT — Your landing page is about to get roasted live.";
+      document.title = "HOTSEAT — Defend your startup in three questions";
     };
   }, [arena?.hostname]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Close overflow menu on outside click or Escape
   useEffect(() => {
     if (!menuOpen) return;
     const onMouseDown = (ev: MouseEvent) => {
@@ -242,144 +130,36 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     };
   }, [menuOpen]);
 
-  // Track scouting elapsed time
-  useEffect(() => {
-    if (!arena || arena.status !== "scouting") {
-      setElapsedSec(0);
-      return;
-    }
-    const tick = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - arena.createdAt) / 1000)));
-    };
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [arena?.status, arena?.createdAt]);
-
-  // Score delta flash animation on top bar readout
   useEffect(() => {
     if (!arena) return;
     if (prevScoreRef.current !== null && prevScoreRef.current !== arena.score) {
       const delta = arena.score - prevScoreRef.current;
       prevScoreRef.current = arena.score;
       setScoreDeltaFlash({ key: Date.now(), delta });
-      const t = window.setTimeout(() => setScoreDeltaFlash(null), 1400);
+      const t = window.setTimeout(() => setScoreDeltaFlash(null), 1600);
       return () => window.clearTimeout(t);
     }
     prevScoreRef.current = arena.score;
   }, [arena?.score]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Detect round transitions / newly judged rounds while live and show 3.5s verdict beat
+  // Quiet studio sound cues only: soft chime on Round 1, quiet chord on Round 3 finish
   useEffect(() => {
     if (!arena) return;
-
-    const judgedRounds = rounds.filter((r) => Boolean(r.judgeNote));
-
     if (prevStatusRef.current === null) {
-      seenJudgedRoundsRef.current = new Set(judgedRounds.map((r) => r.roundNumber));
       prevStatusRef.current = arena.status;
-      prevRoundRef.current = arena.currentRound;
       return;
     }
-
-    const wasScouting = prevStatusRef.current === "scouting";
-    const wasLive = prevStatusRef.current === "live";
-    const prevRound = prevRoundRef.current;
-    const newlyJudged = judgedRounds.filter(
-      (r) => !seenJudgedRoundsRef.current.has(r.roundNumber)
-    );
-
-    if (wasScouting && arena.status === "live") {
+    if (prevStatusRef.current === "scouting" && arena.status === "live") {
       playOnAirGong(mutedRef.current);
-    }
-
-    if (wasLive && (newlyJudged.length > 0 || (prevRound !== null && arena.currentRound > prevRound))) {
-      const targetRound =
-        newlyJudged[newlyJudged.length - 1] ??
-        (prevRound !== null
-          ? rounds.find((r) => r.roundNumber === prevRound && Boolean(r.judgeNote))
-          : undefined);
-
-      if (targetRound && targetRound.judgeNote) {
-        const priorRound = findBestPriorRound(
-          rounds,
-          targetRound.roundNumber,
-          targetRound.contradictionFlag
-        );
-        const delta = targetRound.scoreDelta ?? 0;
-
-        if (targetRound.contradictionFlag) {
-          playContradiction(mutedRef.current);
-          triggerShake("hard", true);
-        } else if (delta <= -8) {
-          playScoreDown(mutedRef.current);
-          triggerShake("soft", false);
-        } else if (delta > 0) {
-          playScoreUp(mutedRef.current);
-          if (delta >= 15) {
-            setConfettiKey((k) => k + 1);
-          }
-        } else if (delta < 0) {
-          playScoreDown(mutedRef.current);
-        }
-
-        if (arena.status !== "finished" && !targetRound.contradictionFlag) {
-          window.setTimeout(() => playStampSlam(mutedRef.current), 140);
-        }
-
-        if (arena.status === "finished" && arena.verdict) {
-          if (playVerdictTimerRef.current !== null) {
-            window.clearTimeout(playVerdictTimerRef.current);
-          }
-          const finalVerdict = arena.verdict;
-          if (finalVerdict === "funded") {
-            setConfettiKey((k) => k + 1);
-          } else if (finalVerdict === "cooked") {
-            triggerShake("hard", true);
-          }
-          // Delay 580ms so round sting & final verdict chord/gavel never collide
-          playVerdictTimerRef.current = window.setTimeout(() => {
-            playVerdictTimerRef.current = null;
-            playVerdict(finalVerdict, mutedRef.current);
-          }, 580);
-        }
-
-        setVerdictBeat({
-          roundNumber: targetRound.roundNumber,
-          scoreDelta: delta,
-          judgeNote: targetRound.judgeNote,
-          shortPunchline: targetRound.shortPunchline,
-          contradictionFlag: targetRound.contradictionFlag,
-          currentTranscript: targetRound.founderTranscript,
-          priorRoundNumber: priorRound?.roundNumber,
-          priorTranscript: priorRound?.founderTranscript,
-        });
-      }
-    }
-
-    for (const r of judgedRounds) {
-      seenJudgedRoundsRef.current.add(r.roundNumber);
+    } else if (
+      prevStatusRef.current === "live" &&
+      arena.status === "finished" &&
+      arena.verdict
+    ) {
+      playVerdict(arena.verdict, mutedRef.current);
     }
     prevStatusRef.current = arena.status;
-    prevRoundRef.current = arena.currentRound;
-  }, [arena, rounds]);
-
-  // Auto-advance Verdict Beat after 4s unless a contradiction is caught (require Continue click)
-  const beatRoundNumber = verdictBeat?.roundNumber ?? null;
-  const beatHasContradiction = Boolean(verdictBeat?.contradictionFlag);
-  useEffect(() => {
-    if (beatRoundNumber === null || beatHasContradiction) return;
-    const id = window.setTimeout(() => setVerdictBeat(null), 4000);
-    return () => window.clearTimeout(id);
-  }, [beatRoundNumber, beatHasContradiction]);
-
-  const handleDismissVerdictBeat = () => {
-    setVerdictBeat(null);
-    // Invoke synchronously inside the Continue click gesture so browsers allow Round N+1 audio
-    if (arena?.status === "live") {
-      voiceDeskRef.current?.playActiveRoundAudio();
-    }
-  };
+  }, [arena?.status, arena?.verdict]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCopyLink = async () => {
     try {
@@ -430,7 +210,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       const res = await createArena({
         url: arena.url,
         clientKey: myClientKey,
-        persona: arena.persona,
         ...(opts?.challengeSlug ? { challengedArenaSlug: opts.challengeSlug } : {}),
       });
       onOpenArena(res.slug);
@@ -464,7 +243,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
         hostClientKey: myClientKey,
       });
       setClaimMessage({
-        text: `Stamped run as ${res.playerName} ✓`,
+        text: `Saved run as ${res.playerName}`,
         tone: "success",
       });
     } catch (err) {
@@ -500,7 +279,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
     claimMyRun({ slug, hostClientKey: myClientKey })
       .then((res) => {
         setClaimMessage({
-          text: `Stamped run as ${res.playerName} ✓`,
+          text: `Saved run as ${res.playerName}`,
           tone: "success",
         });
         if (mode === "stamp" && arena.status === "finished") {
@@ -527,7 +306,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             <a
               href="/"
               className="topbar-back"
-              aria-label="Back to arenas"
+              aria-label="Back to home"
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                   e.preventDefault();
@@ -540,61 +319,27 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             <span className="topbar-host">HOTSEAT</span>
           </div>
           <div className="topbar-center">
-            <div className="step-tracker" aria-label="Loading arena">
-              {["00", "R1", "R2", "R3"].map((lbl, idx) => (
-                <span key={lbl} className={`step-chip${idx === 0 ? " active" : ""}`}>
-                  {lbl}
+            <div className="step-tracker" aria-label="Loading">
+              {[1, 2, 3].map((n) => (
+                <span key={n} className="step-chip">
+                  {n}
                 </span>
               ))}
             </div>
           </div>
           <div className="topbar-right" />
         </header>
-        <main className="ammo-stage" aria-busy="true">
-          <div className="ammo-header">
-            <span className="ammo-live-pill">
-              <span className="verdict-dot live" aria-hidden="true" />
-              CONNECTING
-            </span>
-            <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-              0s
-            </span>
-          </div>
-          <div className="ammo-title-row">
-            <PersonaAvatar persona="vc" size={44} reaction="idle" />
-            <h1 className="scouting-title">Opening arena {slug}…</h1>
-          </div>
-          <p className="ammo-quip">Syncing live broadcast stage…</p>
-          <div className="ammo-grid">
-            <div className="ammo-left">
-              <div className="ammo-media-slot shimmer">
-                <div className="ammo-skeleton-layer">
-                  <Loader2 size={20} color="#FF3B30" className="spin" aria-hidden="true" />
-                  <span>Connecting to live stream…</span>
-                </div>
-              </div>
-            </div>
-            <div className="ammo-right">
-              <div className="scouting-steps">
-                <div className="scouting-step active">
-                  <span className="step-num">01 / 03</span>
-                  <span>Reading live site</span>
-                </div>
-                <div className="scouting-step">
-                  <span className="step-num">02 / 03</span>
-                  <span>Pulling Reddit &amp; rivals</span>
-                </div>
-                <div className="scouting-step">
-                  <span className="step-num">03 / 03</span>
-                  <span>Loading Round 1 zinger</span>
-                </div>
-              </div>
-              <div className="ammo-receipts-stream" />
+        <main className="scouting-stage" aria-busy="true">
+          <h1 className="scouting-title">Reading {slug}</h1>
+          <div className="scout-media-slot shimmer">
+            <div className="scout-skeleton-layer">
+              <Loader2 size={18} className="spin" aria-hidden="true" />
             </div>
           </div>
-          <div className="ammo-ticker">
-            <span className="ammo-ticker-tag">[convex]</span>
-            <span className="ammo-ticker-msg">Initializing scouting pipeline…</span>
+          <div className="scouting-steps">
+            <div className="scouting-step active">Site read</div>
+            <div className="scouting-step">Sources checked</div>
+            <div className="scouting-step">Question ready</div>
           </div>
         </main>
       </div>
@@ -609,7 +354,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
             <a
               href="/"
               className="topbar-back"
-              aria-label="Back to arenas"
+              aria-label="Back to home"
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                   e.preventDefault();
@@ -623,13 +368,13 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           </div>
         </header>
         <main className="error-stage">
-          <h2 className="display">Arena {slug} not found</h2>
+          <h2 className="display">Session not found</h2>
           <p style={{ color: "var(--muted)" }}>
-            Check the link or drop a new startup URL into the Hotseat.
+            Check the link or start a new session.
           </p>
           <button type="button" className="btn-pill" onClick={onNavigateHome}>
             <ArrowLeft size={14} aria-hidden="true" />
-            <span>Back to Arenas</span>
+            <span>Back</span>
           </button>
         </main>
       </div>
@@ -662,155 +407,16 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
   const resolvedVerdict = arena.verdict || "cooked";
   const verdictLabel = resolvedVerdict.replace(/_/g, " ").toUpperCase();
-
-  const personaCfg = getPersona(arena.persona);
-  const renderVerdictBeat = (beat: VerdictBeatState) => {
-    const isPos = beat.scoreDelta >= 0;
-    const formattedDelta = isPos ? `+${beat.scoreDelta}` : `${beat.scoreDelta}`;
-    const stampText =
-      beat.contradictionFlag
-        ? "CAUGHT IN 4K"
-        : beat.shortPunchline || (isPos ? "BIG W" : "PURE COPE");
-    const stampTone = beat.contradictionFlag
-      ? "amber"
-      : isPos
-      ? "funded"
-      : "cooked";
-    const beatReaction =
-      beat.contradictionFlag || beat.scoreDelta < 0
-        ? "angry"
-        : beat.scoreDelta >= 10
-        ? "impressed"
-        : "idle";
-    return (
-      <div className="verdict-beat-overlay" role="dialog" aria-modal="false">
-      <section
-        className="verdict-beat"
-        aria-live="assertive"
-        aria-label={`Round ${beat.roundNumber} verdict`}
-      >
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-          <PersonaAvatar persona={personaCfg.id} size={42} reaction={beatReaction} />
-          <div style={{ textAlign: "left" }}>
-            <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: personaCfg.accent }}>
-              {personaCfg.name.toUpperCase()}
-            </div>
-            <div className="mono" style={{ fontSize: 10, color: "var(--muted)", letterSpacing: "0.06em" }}>
-              ROUND {beat.roundNumber} REACTION
-            </div>
-          </div>
-        </div>
-
-        <div className={`rubber-stamp-slam ${stampTone}`}>{stampText}</div>
-
-        <div className={`verdict-beat-delta ${isPos ? "pos" : "neg"}`}>
-          {formattedDelta}
-        </div>
-
-        <p className="verdict-beat-note">{beat.judgeNote}</p>
-
-        {beat.contradictionFlag && (
-          <div className="contradiction-callout">
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontWeight: 700,
-                fontSize: 12,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-              }}
-            >
-              <AlertTriangle size={14} aria-hidden="true" />
-              <span>Contradiction Caught</span>
-            </div>
-            {(beat.priorTranscript || beat.currentTranscript) && (
-              <div className="contradiction-compare">
-                {beat.priorTranscript && (
-                  <div>
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: 10,
-                        color: "var(--muted)",
-                        marginBottom: 4,
-                        textTransform: "uppercase",
-                      }}
-                    >
-                      Round {beat.priorRoundNumber ?? 1} said
-                    </div>
-                    <div>“{beat.priorTranscript}”</div>
-                  </div>
-                )}
-                {beat.currentTranscript && (
-                  <div>
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: 10,
-                        color: "var(--muted)",
-                        marginBottom: 4,
-                        textTransform: "uppercase",
-                      }}
-                    >
-                      Round {beat.roundNumber} said
-                    </div>
-                    <div>“{beat.currentTranscript}”</div>
-                  </div>
-                )}
-              </div>
-            )}
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45 }}>
-              {beat.contradictionFlag}
-            </p>
-          </div>
-        )}
-
-        {!beatHasContradiction && (
-          <div className="beat-countdown-track" aria-hidden="true">
-            <div className="beat-countdown-fill" />
-          </div>
-        )}
-
-        <button
-          type="button"
-          className="btn-pill"
-          onClick={handleDismissVerdictBeat}
-        >
-          <span>Continue</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </button>
-      </section>
-      </div>
-    );
-  };
-
-  const stakesLabel = getDealStakesLabel(arena.score);
-  const stakesTone =
-    arena.score >= 70 ? "funded" : arena.score >= 45 ? "on_the_fence" : "cooked";
-  const scoutingQuips = personaCfg.standbyQuips;
-  const activeQuip = scoutingQuips[Math.floor(elapsedSec / 3) % scoutingQuips.length];
-  const latestEvent = events[events.length - 1];
   const scoutingEmbedUrl = toEmbedViewerUrl(arena.liveViewUrl);
 
   return (
-    <div
-      className={`arena-shell${
-        shakeMode === "hard"
-          ? " shake-hard"
-          : shakeMode === "soft"
-          ? " shake-soft"
-          : ""
-      }${sirenFlash ? " siren-flash" : ""}`}
-    >
-      <ConfettiBurst triggerKey={confettiKey} />
+    <div className="arena-shell">
       <header className="topbar arena-bar">
         <div className="topbar-left">
           <a
             href="/"
             className="topbar-back"
-            aria-label="Back to arenas"
+            aria-label="Back to home"
             onClick={(e) => {
               if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                 e.preventDefault();
@@ -832,87 +438,55 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               arena.status === "finished"
                 ? "All 3 rounds complete"
                 : arena.status === "scouting"
-                ? "Scouting site"
+                ? "Reading site"
                 : `Round ${Math.min(3, Math.max(1, arena.currentRound))} of 3`
             }
           >
-            {(() => {
-              const scoutDone = arena.status !== "scouting";
-              const steps = [
-                { key: "00", label: "00", done: scoutDone, active: arena.status === "scouting" },
-                ...[1, 2, 3].map((rNum) => {
-                  const r = rounds.find((x) => x.roundNumber === rNum);
-                  const done =
-                    Boolean(r?.judgeNote) || (arena.status === "finished" && Boolean(r));
-                  const active =
-                    arena.status === "live" && arena.currentRound === rNum && !done;
-                  return { key: `R${rNum}`, label: `R${rNum}`, done, active };
-                }),
-              ];
-              return steps.map((s) => (
+            {[1, 2, 3].map((rNum) => {
+              const r = rounds.find((x) => x.roundNumber === rNum);
+              const done =
+                Boolean(r?.judgeNote) || (arena.status === "finished" && Boolean(r));
+              const active =
+                arena.status === "live" && arena.currentRound === rNum && !done;
+              return (
                 <span
-                  key={s.key}
-                  className={`step-chip${s.done ? " done" : s.active ? " active" : ""}`}
-                  style={s.active ? { borderColor: personaCfg.accent, color: "#fff", background: personaCfg.accent } : undefined}
+                  key={rNum}
+                  className={`step-chip${done ? " done" : active ? " active" : ""}`}
                 >
-                  {s.done ? <Check size={11} aria-hidden="true" /> : s.label}
+                  {done ? <Check size={11} aria-hidden="true" /> : rNum}
                 </span>
-              ));
-            })()}
+              );
+            })}
           </div>
         </div>
 
         <div className="topbar-right">
           <div
-            className="score-stack"
+            className="score-readout"
             aria-live="polite"
             aria-label={`Score ${arena.score} out of 100`}
           >
-            <div className="score-readout">
-              <span className={`valuation-tag hide-mobile ${stakesTone}`}>
-                {stakesLabel}
-              </span>
-              <span className="score-label">SCORE</span>
-              <span className="tabular">{arena.score}/100</span>
-              {scoreDeltaFlash && (
-                <span
-                  key={scoreDeltaFlash.key}
-                  className={`score-delta-flash ${
-                    scoreDeltaFlash.delta >= 0 ? "pos" : "neg"
-                  }`}
-                >
-                  {scoreDeltaFlash.delta >= 0
-                    ? `+${scoreDeltaFlash.delta}`
-                    : scoreDeltaFlash.delta}
-                </span>
-              )}
-            </div>
-            <div
-              className="score-threshold-bar hide-mobile"
-              title="45+ On the Fence · 70+ Funded"
-              aria-hidden="true"
-            >
+            <span className="tabular">{arena.score}/100</span>
+            {scoreDeltaFlash && (
               <span
-                className={`score-threshold-fill ${
-                  arena.score >= 70
-                    ? "funded"
-                    : arena.score >= 45
-                    ? "on_the_fence"
-                    : "cooked"
+                key={scoreDeltaFlash.key}
+                className={`score-delta-flash ${
+                  scoreDeltaFlash.delta >= 0 ? "pos" : "neg"
                 }`}
-                style={{ width: `${Math.max(0, Math.min(100, arena.score))}%` }}
-              />
-              <span className="score-tick" style={{ left: "45%" }} />
-              <span className="score-tick funded" style={{ left: "70%" }} />
-            </div>
+              >
+                {scoreDeltaFlash.delta >= 0
+                  ? `+${scoreDeltaFlash.delta}`
+                  : scoreDeltaFlash.delta}
+              </span>
+            )}
           </div>
 
           <button
             type="button"
             className="btn-pill btn-share"
             onClick={handleCopyLink}
-            aria-label={copied ? "Link copied" : "Copy shareable arena link"}
-            title={copied ? "Copied" : "Share link"}
+            aria-label={copied ? "Link copied" : "Copy share link"}
+            title={copied ? "Copied" : "Share"}
           >
             {copied ? (
               <Check size={14} aria-hidden="true" />
@@ -928,7 +502,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               className="overflow-trigger"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              aria-label="More arena actions"
+              aria-label="More options"
               onClick={() => setMenuOpen((prev) => !prev)}
             >
               <MoreHorizontal size={16} aria-hidden="true" />
@@ -942,7 +516,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     style={{ color: "var(--emerald)", cursor: "default" }}
                   >
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>Pitched by {resolvedPlayerName} ✓</span>
+                    <span>{resolvedPlayerName}</span>
                   </div>
                 ) : isPlayer && auth.configured ? (
                   <button
@@ -952,7 +526,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     onClick={() => void handleStampProfile(false)}
                   >
                     <Award size={14} aria-hidden="true" />
-                    <span>Save run to profile</span>
+                    <span>Save run</span>
                   </button>
                 ) : null}
 
@@ -966,7 +540,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                   }}
                 >
                   <Activity size={14} aria-hidden="true" />
-                  <span>Debug &amp; Logs</span>
+                  <span>Inspector</span>
                 </button>
               </div>
             )}
@@ -995,11 +569,11 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       {!claimMessage && arena.status === "live" && challengedRun && (
         <div className="claim-banner floating-banner challenge-floating">
           <span>
-            Challenging{" "}
+            Beating{" "}
             <strong style={{ color: "var(--ink)" }}>
-              {challengedRun.playerName || "Pitcher"}
+              {challengedRun.playerName || "previous run"}
             </strong>
-            &apos;s{" "}
+            {" · "}
             <strong className="mono" style={{ color: "var(--ink)" }}>
               {challengedRun.score}/100
             </strong>
@@ -1008,158 +582,78 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
       )}
 
       {arena.status === "scouting" && (
-        <main className="ammo-stage" aria-live="polite">
-          <div className="ammo-header">
-            <span className="ammo-live-pill">
-              <span className="verdict-dot live" aria-hidden="true" />
-              LOADING AMMO
-            </span>
-            <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-              {elapsedSec}s
-            </span>
-          </div>
+        <main className="scouting-stage" aria-live="polite">
+          <h1 className="scouting-title">Reading {arena.hostname}</h1>
 
-          <div className="ammo-title-row">
-            <PersonaAvatar persona={personaCfg.id} size={44} reaction="speaking" />
-            <h1 className="scouting-title">
-              Digging up dirt on {arena.hostname}
-            </h1>
-          </div>
-          <p className="ammo-quip">{activeQuip}</p>
-
-          <div className="ammo-grid">
-            <div className="ammo-left">
-              <div className="ammo-media-slot">
-                {/* Layer 0: Skeleton */}
-                <div className="ammo-skeleton-layer">
-                  <Loader2 size={20} color="#FF3B30" className="spin" aria-hidden="true" />
-                  <span>Opening live browser &amp; reading landing page…</span>
-                </div>
-
-                {/* Layer 1: OG Site Preview */}
-                {arena.sitePreview && (
-                  <div
-                    className="ammo-site-layer"
-                    style={{ opacity: scoutingEmbedUrl ? 0.2 : 1 }}
-                  >
-                    {arena.sitePreview.ogImage && (
-                      <img
-                        src={arena.sitePreview.ogImage}
-                        alt={`${arena.hostname} preview`}
-                        className="ammo-site-og-fill"
-                      />
-                    )}
-                    <div className="ammo-site-overlay">
-                      {arena.sitePreview.faviconUrl && (
-                        <img
-                          src={arena.sitePreview.faviconUrl}
-                          alt=""
-                          width={18}
-                          height={18}
-                          className="ammo-favicon"
-                        />
-                      )}
-                      <div style={{ minWidth: 0 }}>
-                        <div className="ammo-site-title">{arena.sitePreview.title}</div>
-                        {arena.sitePreview.description && (
-                          <div className="ammo-site-desc">{arena.sitePreview.description}</div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Layer 2: Live Anchor Scrape iframe stacked on top of SAME 16:9 slot */}
-                {scoutingEmbedUrl && (
-                  <div className="ammo-live-layer">
-                    <span className="ammo-badge-live">
-                      <span className="verdict-dot live" aria-hidden="true" />
-                      LIVE SCRAPE
-                    </span>
-                    <iframe
-                      src={scoutingEmbedUrl}
-                      title={`Live browser loading ${arena.hostname}`}
-                      sandbox="allow-same-origin allow-scripts"
-                    />
-                  </div>
-                )}
-              </div>
+          <div className="scout-media-slot">
+            <div className="scout-skeleton-layer">
+              <Loader2 size={18} className="spin" aria-hidden="true" />
             </div>
 
-            <div className="ammo-right">
-              <div className="scouting-steps">
-                <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
-                  <span className="step-num">
-                    {hasSiteStepDone ? <Check size={12} color="#10B981" /> : "01 / 03"}
-                  </span>
-                  <span>Reading live site</span>
-                </div>
-                <div
-                  className={`scouting-step ${
-                    hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
-                  }`}
-                >
-                  <span className="step-num">
-                    {hasMarketStepDone ? <Check size={12} color="#10B981" /> : "02 / 03"}
-                  </span>
-                  <span>Pulling Reddit &amp; rivals</span>
-                </div>
-                <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
-                  <span className="step-num">03 / 03</span>
-                  <span>Loading Round 1 zinger</span>
-                </div>
+            {arena.sitePreview && (
+              <div
+                className="scout-site-layer"
+                style={{ opacity: scoutingEmbedUrl ? 0.15 : 1 }}
+              >
+                {arena.sitePreview.ogImage && (
+                  <img
+                    src={arena.sitePreview.ogImage}
+                    alt={`${arena.hostname} preview`}
+                    className="scout-site-og"
+                  />
+                )}
               </div>
+            )}
 
-              <div className="ammo-receipts-stream">
-                {receipts.slice(0, 3).map((r) => (
-                  <div key={r._id} className="ammo-receipt-slap">
-                    <span className="ammo-intel-label">
-                      INTEL LOCKED · [{r.kind.toUpperCase()}]
-                    </span>
-                    <span className="ammo-intel-title">{r.title}</span>
-                  </div>
-                ))}
+            {scoutingEmbedUrl && (
+              <div className="scout-live-layer">
+                <iframe
+                  src={scoutingEmbedUrl}
+                  title={`Browser loading ${arena.hostname}`}
+                  sandbox="allow-same-origin allow-scripts"
+                />
               </div>
-            </div>
+            )}
           </div>
 
-          <div className="ammo-ticker">
-            <span className="ammo-ticker-tag">
-              [{latestEvent?.partner ?? "convex"}]
-            </span>
-            <span className="ammo-ticker-msg">
-              {latestEvent?.message ?? "Initializing scouting pipeline…"}
-            </span>
+          <div className="scouting-steps">
+            <div className={`scouting-step ${hasSiteStepDone ? "done" : "active"}`}>
+              {hasSiteStepDone && <Check size={13} aria-hidden="true" />}
+              <span>Site read</span>
+            </div>
+            <div
+              className={`scouting-step ${
+                hasMarketStepDone ? "done" : hasSiteStepDone ? "active" : ""
+              }`}
+            >
+              {hasMarketStepDone && <Check size={13} aria-hidden="true" />}
+              <span>Sources checked</span>
+            </div>
+            <div className={`scouting-step ${hasMarketStepDone ? "active" : ""}`}>
+              <span>Question ready</span>
+            </div>
           </div>
         </main>
       )}
 
       {arena.status === "error" && (
         <main className="error-stage">
-          <AlertTriangle size={28} color="#FF3B30" aria-hidden="true" />
-          <h1 className="display" style={{ fontSize: 24, margin: 0 }}>
-            Couldn&apos;t finish preparing this round
+          <AlertTriangle size={24} color="#FF3B30" aria-hidden="true" />
+          <h1 className="display" style={{ fontSize: 22, margin: 0 }}>
+            Couldn&apos;t prepare this session
           </h1>
           <p
             style={{
               color: "var(--muted)",
               fontSize: 14,
               margin: 0,
-              maxWidth: 460,
+              maxWidth: 440,
               lineHeight: 1.5,
             }}
           >
-            {arena.errorMessage ||
-              "Something interrupted the session before it could complete."}
+            {arena.errorMessage || "Something interrupted setup."}
           </p>
-          <div
-            style={{
-              display: "flex",
-              gap: 10,
-              justifyContent: "center",
-              flexWrap: "wrap",
-            }}
-          >
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
             <button
               type="button"
               className="btn-primary"
@@ -1167,11 +661,11 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               disabled={retrying}
             >
               <RotateCcw size={14} aria-hidden="true" />
-              <span>{retrying ? "Restarting…" : "Try Again"}</span>
+              <span>{retrying ? "Starting…" : "Try Again"}</span>
             </button>
             <button type="button" className="btn-pill" onClick={onNavigateHome}>
               <ArrowLeft size={14} aria-hidden="true" />
-              <span>Back to Arenas</span>
+              <span>Back</span>
             </button>
           </div>
         </main>
@@ -1179,7 +673,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
 
       {(arena.status === "live" || arena.status === "finished") && (
         <>
-          <div className="mobile-tabs" role="tablist" aria-label="Arena views">
+          <div className="mobile-tabs" role="tablist" aria-label="Views">
             <button
               type="button"
               role="tab"
@@ -1196,7 +690,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               className={`mobile-tab ${mobileTab === "evidence" ? "active" : ""}`}
               onClick={() => setMobileTab("evidence")}
             >
-              Evidence
+              Sources
             </button>
             <button
               type="button"
@@ -1205,21 +699,15 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
               className={`mobile-tab ${mobileTab === "site" ? "active" : ""}`}
               onClick={() => setMobileTab("site")}
             >
-              Live Site
+              Site
             </button>
           </div>
 
           <main className={`stage-layout${arena.status === "finished" ? " is-finished" : ""}`}>
-            <div
-              className={`stage-primary ${mobileTab !== "stage" ? "mobile-hide" : ""}`}
-              style={{ position: "relative" }}
-            >
-              {verdictBeat && renderVerdictBeat(verdictBeat)}
-
+            <div className={`stage-primary${mobileTab !== "stage" ? " mobile-hide" : ""}`}>
               {arena.status === "live" ? (
                 <VoiceDesk
                   key={arena.slug}
-                  ref={voiceDeskRef}
                   slug={arena.slug}
                   hostname={arena.hostname}
                   hostClientKey={myClientKey}
@@ -1227,17 +715,14 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                   currentRound={arena.currentRound}
                   rounds={rounds}
                   isSpectator={isSpectator}
-                  isBeatActive={Boolean(verdictBeat)}
                   muted={muted}
                   onToggleMute={() => setMuted((m) => !m)}
-                  persona={arena.persona}
                   onPitchYourself={() =>
                     void handleStartNewRun({ challengeSlug: arena.slug })
                   }
                   pitchRetrying={retrying}
                 />
               ) : (
-                !verdictBeat && (
                 <>
                   <section className={`verdict-inline-hero ${resolvedVerdict}`}>
                     <div
@@ -1250,7 +735,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                       }}
                     >
                       <span className={`pill ${resolvedVerdict}`}>
-                        <Award size={12} aria-hidden="true" />
                         {verdictLabel}
                       </span>
 
@@ -1268,12 +752,10 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                           }`}
                         >
                           {arena.score > challengedRun.score
-                            ? `BEAT RECORD (+${arena.score - challengedRun.score})`
+                            ? `BEAT ${challengedRun.score}/100`
                             : arena.score === challengedRun.score
                             ? `TIED ${challengedRun.score}/100`
-                            : `Challenged ${
-                                challengedRun.playerName || "Pitcher"
-                              }'s ${challengedRun.score}/100`}
+                            : `VS ${challengedRun.score}/100`}
                         </a>
                       )}
                     </div>
@@ -1282,23 +764,16 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                       {arena.score}/100
                     </div>
 
-                    <div className="player-badge-inline">
-                      {resolvedPlayerName ? (
-                        <>
-                          <ShieldCheck size={13} color="#10B981" aria-hidden="true" />
-                          <span>Pitched by {resolvedPlayerName} ✓</span>
-                        </>
-                      ) : (
-                        <span>Guest Pitcher</span>
-                      )}
-                    </div>
+                    {resolvedPlayerName && (
+                      <div className="player-badge-inline">
+                        <ShieldCheck size={13} color="#10B981" aria-hidden="true" />
+                        <span>{resolvedPlayerName}</span>
+                      </div>
+                    )}
 
                     <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                      Round scores: {scoreTrajectory.join(" → ")} · {arena.fundVotes}{" "}
-                      Fund · {arena.passVotes} Pass
-                      {contradictionCount > 0
-                        ? ` · ${contradictionCount} caught`
-                        : ""}
+                      {scoreTrajectory.join(" → ")} · {arena.fundVotes} Fund ·{" "}
+                      {arena.passVotes} Pass
                     </div>
 
                     <div className="verdict-inline-actions">
@@ -1314,9 +789,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                           >
                             <ArrowRight size={14} aria-hidden="true" />
                             <span>
-                              {retrying
-                                ? "Starting…"
-                                : `Try to Beat ${arena.score}/100`}
+                              {retrying ? "Starting…" : `Beat ${arena.score}/100`}
                             </span>
                           </button>
                           <button
@@ -1336,7 +809,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                             onClick={() => setShowModal(true)}
                           >
                             <Share2 size={14} aria-hidden="true" />
-                            <span>Share Verdict Card</span>
+                            <span>Share Card</span>
                           </button>
                           <button
                             type="button"
@@ -1348,7 +821,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                                   hostname: arena.hostname,
                                   score: arena.score,
                                   verdict: resolvedVerdict,
-                                  persona: arena.persona,
                                   fundVotes: arena.fundVotes,
                                   passVotes: arena.passVotes,
                                   scoreTrajectory,
@@ -1371,7 +843,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                             disabled={retrying}
                           >
                             <RotateCcw size={14} aria-hidden="true" />
-                            <span>{retrying ? "Restarting…" : "Run Again"}</span>
+                            <span>{retrying ? "Starting…" : "Run Again"}</span>
                           </button>
                         </>
                       )}
@@ -1387,41 +859,19 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                             alignItems: "center",
                             justifyContent: "space-between",
                             gap: 8,
-                            flexWrap: "wrap",
                           }}
                         >
-                          <div
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 6,
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            <span
-                              className="mono"
-                              style={{ fontSize: 11, fontWeight: 700 }}
-                            >
-                              Round {r.roundNumber}
-                            </span>
-                            {r.targetWeakness && (
-                              <span
-                                className="pill amber"
-                                style={{ padding: "1px 7px", fontSize: 10 }}
-                              >
-                                {r.targetWeakness}
-                              </span>
-                            )}
-                          </div>
+                          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                            Round {r.roundNumber}
+                          </span>
                           {typeof r.scoreDelta === "number" && (
                             <span
                               className={`pill ${
                                 r.scoreDelta >= 0 ? "funded" : "cooked"
                               }`}
-                              style={{ padding: "1px 7px", fontSize: 10 }}
+                              style={{ padding: "1px 8px", fontSize: 11 }}
                             >
-                              {r.scoreDelta >= 0 ? `+${r.scoreDelta}` : r.scoreDelta}{" "}
-                              pts
+                              {r.scoreDelta >= 0 ? `+${r.scoreDelta}` : r.scoreDelta}
                             </span>
                           )}
                         </div>
@@ -1443,16 +893,10 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                             style={{
                               margin: 0,
                               fontSize: 13,
-                              color: "var(--ink)",
+                              color: "var(--ink-secondary)",
                               lineHeight: 1.5,
                             }}
                           >
-                            <strong
-                              className="mono"
-                              style={{ fontSize: 10, color: "var(--muted)" }}
-                            >
-                              PITCH:{" "}
-                            </strong>
                             {r.founderTranscript}
                           </p>
                         )}
@@ -1466,12 +910,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                               lineHeight: 1.5,
                             }}
                           >
-                            <strong
-                              className="mono"
-                              style={{ fontSize: 10, color: "var(--ink)" }}
-                            >
-                              JUDGE NOTE:{" "}
-                            </strong>
                             {r.judgeNote}
                           </p>
                         )}
@@ -1479,7 +917,7 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                         {r.contradictionFlag && (
                           <div className="contradiction-callout">
                             <AlertTriangle
-                              size={14}
+                              size={13}
                               style={{ flexShrink: 0, marginTop: 2 }}
                               aria-hidden="true"
                             />
@@ -1490,7 +928,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
                     ))}
                   </section>
                 </>
-                )
               )}
             </div>
 
@@ -1574,7 +1011,6 @@ export function Arena({ slug, onNavigateHome, onOpenArena }: ArenaProps) {
           hostname={arena.hostname}
           score={arena.score}
           verdict={resolvedVerdict}
-          persona={arena.persona}
           fundVotes={arena.fundVotes}
           passVotes={arena.passVotes}
           scoreTrajectory={scoreTrajectory}

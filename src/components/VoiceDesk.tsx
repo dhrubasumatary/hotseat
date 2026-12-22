@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/react";
 import { useMutation } from "convex/react";
 import {
+  AlertTriangle,
   Loader2,
   Mic,
   MicOff,
@@ -10,27 +11,14 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../convex/_generated/api";
 import { useVoiceDefense } from "../hooks/useVoiceDefense";
-import { getPersona, type PersonaId } from "../utils/personas";
-import { playCountdownTick, playMicOn } from "../utils/soundFx";
-import { PersonaAvatar } from "./PersonaAvatar";
+import { playMicOn } from "../utils/soundFx";
 
-const SHOT_CLOCK_SECONDS = 25;
 const AUTO_MIC_STORAGE_KEY = "hotseat_auto_mic";
-const TENSION_LINES = [
-  "Checking your receipts…",
-  "Consulting the group chat…",
-  "Sharpening the red pen…",
-];
+const AUTO_SUBMIT_PAUSE_SECONDS = 2.6;
+const NO_AUDIO_FALLBACK_MS = 6_500;
 
 function readInitialAutoMic(): boolean {
   try {
@@ -54,10 +42,6 @@ export interface RoundRow {
   supermemoryStatus?: "indexed" | "queued" | "failed";
 }
 
-export interface VoiceDeskHandle {
-  playActiveRoundAudio: () => void;
-}
-
 interface VoiceDeskProps {
   slug: string;
   hostname: string;
@@ -66,36 +50,27 @@ interface VoiceDeskProps {
   currentRound: number;
   rounds: RoundRow[];
   isSpectator?: boolean;
-  isBeatActive?: boolean;
   muted?: boolean;
   onToggleMute?: () => void;
-  persona?: PersonaId;
   onPitchYourself?: () => void;
   pitchRetrying?: boolean;
 }
 
-export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
-  function VoiceDesk(
-    {
-      slug,
-      hostname,
-      hostClientKey,
-      status,
-      currentRound,
-      rounds,
-      isSpectator = false,
-      isBeatActive = false,
-      muted: controlledMuted,
-      onToggleMute,
-      persona = "vc",
-      onPitchYourself,
-      pitchRetrying = false,
-    },
-    ref
-  ) {
+export function VoiceDesk({
+  slug,
+  hostname,
+  hostClientKey,
+  status,
+  currentRound,
+  rounds,
+  isSpectator = false,
+  muted: controlledMuted,
+  onToggleMute,
+  onPitchYourself,
+  pitchRetrying = false,
+}: VoiceDeskProps) {
   const submitDefense = useMutation(api.arenas.submitDefenseTranscript);
 
-  const personaCfg = getPersona(persona);
   const [typedMode, setTypedMode] = useState(false);
   const [draftTranscript, setDraftTranscript] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -107,11 +82,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const [speechSynthActive, setSpeechSynthActive] = useState(false);
   const [audioDuration, setAudioDuration] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [shotClock, setShotClock] = useState(SHOT_CLOCK_SECONDS);
-  const [tensionIdx, setTensionIdx] = useState(0);
   const [autoMic, setAutoMic] = useState<boolean>(readInitialAutoMic);
   const [echoGuardActive, setEchoGuardActive] = useState(false);
-  const [turnPhase, setTurnPhase] = useState<"listening_ai" | "awaiting_tap" | "open">("listening_ai");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -120,14 +92,23 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const submittingRef = useRef(false);
   const manualStopInFlightRef = useRef(false);
   const echoGuardTimerRef = useRef<number | null>(null);
+  const noAudioFallbackTimerRef = useRef<number | null>(null);
   const autoMicRef = useRef(autoMic);
   const mutedRef = useRef(muted);
-  const isBeatActiveRef = useRef(isBeatActive);
   const activeHasTranscriptRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const activeRound =
     rounds.find((r) => r.roundNumber === currentRound) ??
     rounds[rounds.length - 1];
+
+  const previousRound = activeRound
+    ? rounds.find(
+        (r) =>
+          r.roundNumber === activeRound.roundNumber - 1 &&
+          (Boolean(r.judgeNote) || typeof r.scoreDelta === "number")
+      )
+    : undefined;
 
   const isWaitingForGrading = Boolean(
     activeRound?.founderTranscript && status === "live"
@@ -141,6 +122,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const typedModeRef = useRef(typedMode);
   const isSpectatorRef = useRef(isSpectator);
   const draftTranscriptRef = useRef(draftTranscript);
+  const activeHasTranscript = Boolean(activeRound?.founderTranscript);
 
   useEffect(() => {
     activeRoundNumberRef.current = activeRound?.roundNumber;
@@ -157,7 +139,6 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   useEffect(() => {
     isSpectatorRef.current = isSpectator;
   }, [isSpectator]);
-  const activeHasTranscript = Boolean(activeRound?.founderTranscript);
   useEffect(() => {
     draftTranscriptRef.current = draftTranscript;
   }, [draftTranscript]);
@@ -173,9 +154,6 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     mutedRef.current = muted;
   }, [muted]);
   useEffect(() => {
-    isBeatActiveRef.current = isBeatActive;
-  }, [isBeatActive]);
-  useEffect(() => {
     activeHasTranscriptRef.current = activeHasTranscript;
   }, [activeHasTranscript]);
 
@@ -185,6 +163,13 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       echoGuardTimerRef.current = null;
     }
     setEchoGuardActive(false);
+  }, []);
+
+  const clearNoAudioFallback = useCallback(() => {
+    if (noAudioFallbackTimerRef.current !== null) {
+      window.clearTimeout(noAudioFallbackTimerRef.current);
+      noAudioFallbackTimerRef.current = null;
+    }
   }, []);
 
   const submitTranscriptText = useCallback(
@@ -198,7 +183,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       }
       const text = rawText.trim();
       if (!text) {
-        setSubmitError("Speak or type your pitch before submitting.");
+        setSubmitError("Speak or type your response before submitting.");
         return;
       }
 
@@ -219,7 +204,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
         autoSubmittedRoundRef.current = null;
         Sentry.captureException(err);
         setSubmitError(
-          err instanceof Error ? err.message : "Failed to submit pitch."
+          err instanceof Error ? err.message : "Failed to submit response."
         );
       } finally {
         submittingRef.current = false;
@@ -265,25 +250,17 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     setSpeechSynthActive(false);
   }, []);
 
-  // Keep draftTranscript synced during active speech so fallback preserves partial text
   useEffect(() => {
     if (voice.isRecording || voice.isConnecting) {
       setDraftTranscript(voice.liveTranscript);
     }
   }, [voice.liveTranscript, voice.isRecording, voice.isConnecting]);
 
-  // Automatically reveal Type mode only on real mic/STT errors (never on fromAutoMic NotAllowedError)
   useEffect(() => {
     if (voice.error && !isSpectator && status === "live") {
       setTypedMode(true);
     }
   }, [voice.error, isSpectator, status]);
-
-  useEffect(() => {
-    if (voice.autoMicBlocked) {
-      setTurnPhase("awaiting_tap");
-    }
-  }, [voice.autoMicBlocked]);
 
   const scheduleAutoMicAfterAiSpeech = useCallback(
     (endedRoundNumber: number | undefined) => {
@@ -300,10 +277,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
         typedModeRef.current ||
         isSpectatorRef.current ||
         statusRef.current !== "live" ||
-        isBeatActiveRef.current ||
         activeHasTranscriptRef.current
       ) {
-        setTurnPhase("awaiting_tap");
         return;
       }
 
@@ -318,16 +293,13 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
           typedModeRef.current ||
           isSpectatorRef.current ||
           statusRef.current !== "live" ||
-          isBeatActiveRef.current ||
           activeHasTranscriptRef.current
         ) {
           return;
         }
-        playMicOn(mutedRef.current);
-        setTurnPhase("open");
-        void voice.start({ fromAutoMic: true, inputBlankMs: 160 }).then((ok) => {
-          if (!ok && mountedAutoCheckRef.current) {
-            setTurnPhase("awaiting_tap");
+        void voice.start({ fromAutoMic: true, inputBlankMs: 350 }).then((ok) => {
+          if (ok && mountedRef.current) {
+            playMicOn(mutedRef.current);
           }
         });
       }, 250);
@@ -335,16 +307,16 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     [clearEchoGuard, voice]
   );
 
-  const mountedAutoCheckRef = useRef(true);
   useEffect(() => {
-    mountedAutoCheckRef.current = true;
+    mountedRef.current = true;
     return () => {
-      mountedAutoCheckRef.current = false;
+      mountedRef.current = false;
       clearEchoGuard();
+      clearNoAudioFallback();
+      cancelAllVcAudio();
     };
-  }, [clearEchoGuard]);
+  }, [cancelAllVcAudio, clearEchoGuard, clearNoAudioFallback]);
 
-  // Prewarm AssemblyAI streaming token when a founder round becomes live
   const activeRoundNumber = activeRound?.roundNumber;
   const prewarmToken = voice.prewarmToken;
   useEffect(() => {
@@ -353,11 +325,11 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     void prewarmToken();
   }, [isSpectator, status, activeRoundNumber, activeHasTranscript, prewarmToken]);
 
-  // Stop audio & voice cleanly whenever round changes or status leaves live
   useEffect(() => {
     autoSubmittedRoundRef.current = null;
     manualStopInFlightRef.current = false;
     clearEchoGuard();
+    clearNoAudioFallback();
     cancelAllVcAudio();
     void voice.stop();
     voice.resetTranscript();
@@ -367,65 +339,37 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     setAudioError(null);
     setAudioDuration(0);
     setAutoplayBlocked(false);
-    setShotClock(SHOT_CLOCK_SECONDS);
-    setTensionIdx(0);
-    setTurnPhase("listening_ai");
   }, [currentRound, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Pause 25s shot clock while AI is speaking, echoing, or awaiting autoplay tap
-  const canTickShotClock =
-    status === "live" &&
-    !isSpectator &&
-    !isWaitingForGrading &&
-    !submitting &&
-    !isBeatActive &&
-    !vcSpeaking &&
-    !speechSynthActive &&
-    !echoGuardActive &&
-    !voice.isConnecting &&
-    !autoplayBlocked &&
-    (voice.isRecording || typedMode || turnPhase === "awaiting_tap");
-
-  useEffect(() => {
-    if (!canTickShotClock) return;
-    const id = window.setInterval(() => {
-      setShotClock((prev) => {
-        if (prev <= 0) return 0;
-        const next = prev - 1;
-        if (next > 0 && next <= 5) {
-          playCountdownTick(next <= 3, muted);
-        }
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [canTickShotClock, muted]);
-
-  // Cycle tension copy while AI grades
-  useEffect(() => {
-    if (!isWaitingForGrading && !submitting) return;
-    const id = window.setInterval(() => {
-      setTensionIdx((i) => (i + 1) % TENSION_LINES.length);
-    }, 1300);
-    return () => window.clearInterval(id);
-  }, [isWaitingForGrading, submitting]);
-
-  // Cleanup VC audio on unmount
-  useEffect(() => {
-    return () => {
-      cancelAllVcAudio();
-    };
-  }, [cancelAllVcAudio]);
-
-  // Auto-play VC audio once when a live round has audio (waits until Verdict Beat closes)
+  // Auto-play round audio (reaction + next question in one continuous turn)
+  // and open mic gracefully if TTS never arrives.
   const activeAudioUrl = activeRound?.vcAudioUrl ?? null;
   useEffect(() => {
-    if (!activeRound || muted || status !== "live" || isBeatActive) return;
+    clearNoAudioFallback();
+    if (!activeRound || muted || status !== "live") return;
     if (playedRoundsRef.current.has(activeRound.roundNumber)) return;
     if (activeRound.founderTranscript) return;
-    if (!activeAudioUrl || !audioRef.current) return;
 
     const targetRoundNum = activeRound.roundNumber;
+
+    if (!activeAudioUrl) {
+      if (!isSpectator) {
+        noAudioFallbackTimerRef.current = window.setTimeout(() => {
+          noAudioFallbackTimerRef.current = null;
+          if (
+            targetRoundNum === activeRoundNumberRef.current &&
+            !playedRoundsRef.current.has(targetRoundNum) &&
+            !activeHasTranscriptRef.current
+          ) {
+            playedRoundsRef.current.add(targetRoundNum);
+            scheduleAutoMicAfterAiSpeech(targetRoundNum);
+          }
+        }, NO_AUDIO_FALLBACK_MS);
+      }
+      return () => clearNoAudioFallback();
+    }
+
+    if (!audioRef.current) return;
     const audio = audioRef.current;
     if (audio.getAttribute("src") !== activeAudioUrl) {
       audio.setAttribute("src", activeAudioUrl);
@@ -433,12 +377,10 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     audio
       .play()
       .then(() => {
-        // Add to playedRoundsRef ONLY after playback actually starts
         playedRoundsRef.current.add(targetRoundNum);
         setVcSpeaking(true);
         setAutoplayBlocked(false);
         setAudioError(null);
-        setTurnPhase("listening_ai");
       })
       .catch((err: unknown) => {
         setVcSpeaking(false);
@@ -446,63 +388,34 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
         if (name === "NotAllowedError") {
           setAutoplayBlocked(true);
         } else if (name !== "AbortError") {
-          setAudioError("Could not auto-play voice clip. Tap Play to listen.");
-          setTurnPhase("awaiting_tap");
+          playedRoundsRef.current.add(targetRoundNum);
+          setAudioError("Voice clip could not play. Opening microphone.");
+          scheduleAutoMicAfterAiSpeech(targetRoundNum);
         }
       });
-  }, [activeRound, activeAudioUrl, muted, status, isBeatActive]);
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      playActiveRoundAudio: () => {
-        if (muted || status !== "live") return;
-        const round =
-          rounds.find((r) => r.roundNumber === currentRound) ??
-          rounds[rounds.length - 1];
-        if (!round || round.founderTranscript || !round.vcAudioUrl || !audioRef.current) {
-          return;
-        }
-        const targetRoundNum = round.roundNumber;
-        const audio = audioRef.current;
-        if (audio.getAttribute("src") !== round.vcAudioUrl) {
-          audio.setAttribute("src", round.vcAudioUrl);
-        }
-        audio
-          .play()
-          .then(() => {
-            playedRoundsRef.current.add(targetRoundNum);
-            setVcSpeaking(true);
-            setAutoplayBlocked(false);
-            setAudioError(null);
-            setTurnPhase("listening_ai");
-          })
-          .catch((err: unknown) => {
-            setVcSpeaking(false);
-            const name = (err as { name?: string })?.name;
-            if (name === "NotAllowedError") {
-              setAutoplayBlocked(true);
-            }
-          });
-      },
-    }),
-    [currentRound, muted, rounds, status]
-  );
+  }, [
+    activeRound,
+    activeAudioUrl,
+    muted,
+    status,
+    isSpectator,
+    clearNoAudioFallback,
+    scheduleAutoMicAfterAiSpeech,
+  ]);
 
   const speakWithBrowserFallback = useCallback(
     (text: string, roundNumber?: number) => {
       if (typeof window === "undefined" || !("speechSynthesis" in window)) {
         setAudioError("Voice playback is unavailable in this browser.");
-        setTurnPhase("awaiting_tap");
+        scheduleAutoMicAfterAiSpeech(roundNumber ?? activeRoundNumberRef.current);
         return;
       }
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.04;
+      u.rate = 1.02;
       u.onstart = () => {
         setSpeechSynthActive(true);
         setVcSpeaking(true);
-        setTurnPhase("listening_ai");
       };
       u.onend = () => {
         setSpeechSynthActive(false);
@@ -512,7 +425,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       u.onerror = () => {
         setSpeechSynthActive(false);
         setVcSpeaking(false);
-        setTurnPhase("awaiting_tap");
+        scheduleAutoMicAfterAiSpeech(roundNumber ?? activeRoundNumberRef.current);
       };
       window.speechSynthesis.speak(u);
     },
@@ -522,6 +435,11 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const toggleVcAudio = useCallback(() => {
     if (!activeRound) return;
     setAudioError(null);
+    clearNoAudioFallback();
+
+    const spokenFallback = previousRound?.judgeNote
+      ? `${previousRound.judgeNote} ${activeRound.vcQuestion}`
+      : activeRound.vcQuestion;
 
     if (
       speechSynthActive ||
@@ -548,9 +466,11 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       if (audio.getAttribute("src") !== activeRound.vcAudioUrl) {
         audio.setAttribute("src", activeRound.vcAudioUrl);
       }
+      const targetRoundNum = activeRound.roundNumber;
       audio
         .play()
         .then(() => {
+          playedRoundsRef.current.add(targetRoundNum);
           setVcSpeaking(true);
           setAutoplayBlocked(false);
         })
@@ -561,7 +481,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
           if (name === "NotAllowedError") {
             setAutoplayBlocked(true);
           } else {
-            speakWithBrowserFallback(activeRound.vcQuestion);
+            speakWithBrowserFallback(spokenFallback, targetRoundNum);
           }
         });
       return;
@@ -570,10 +490,17 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     if (voice.isRecording || voice.isConnecting) {
       void voice.stop();
     }
-    speakWithBrowserFallback(activeRound.vcQuestion);
-  }, [activeRound, speechSynthActive, speakWithBrowserFallback, voice]);
+    speakWithBrowserFallback(spokenFallback, activeRound.roundNumber);
+  }, [
+    activeRound,
+    clearNoAudioFallback,
+    previousRound?.judgeNote,
+    speechSynthActive,
+    speakWithBrowserFallback,
+    voice,
+  ]);
 
-  // Fixed-height 60fps Canvas Waveform (always mounted — zero layout shift)
+  // Calm minimal 60fps Canvas Waveform (always mounted — zero layout shift)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -628,57 +555,37 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                 : 0.16 + Math.abs(Math.sin(time * 0.008 + i * 0.35)) * 0.2;
             } else {
               const wave = prefersReducedMotion
-                ? 0.38
-                : Math.sin(time * 0.012 + i * 0.45) * 0.32 +
-                  Math.cos(time * 0.02 - i * 0.25) * 0.25 +
-                  0.42;
-              amplitude = Math.max(0.12, Math.min(0.95, wave));
+                ? 0.34
+                : Math.sin(time * 0.011 + i * 0.42) * 0.28 +
+                  Math.cos(time * 0.018 - i * 0.25) * 0.2 +
+                  0.38;
+              amplitude = Math.max(0.12, Math.min(0.9, wave));
             }
 
             const barHeight = Math.max(3, amplitude * (height - 8));
             const x = i * (barWidth + gap);
             const y = (height - barHeight) / 2;
 
-            ctx.fillStyle = voice.isRecording ? "#FF3B30" : personaCfg.accent;
+            ctx.fillStyle = voice.isRecording ? "#FF3B30" : "#E4E4E7";
             ctx.beginPath();
             ctx.roundRect(x, y, barWidth, barHeight, 2);
             ctx.fill();
           }
         } else {
-          // Calm minimal ambient pulse line when idle
           const midY = height / 2;
-          const phase = prefersReducedMotion ? 0 : time * 0.0022;
-          const pulse = prefersReducedMotion
-            ? 0.28
-            : 0.24 + Math.sin(time * 0.0018) * 0.09;
-
-          ctx.strokeStyle = `rgba(152, 160, 174, ${pulse.toFixed(3)})`;
+          ctx.strokeStyle = "rgba(161, 161, 170, 0.28)";
           ctx.lineWidth = 1.5;
           ctx.lineCap = "round";
           ctx.beginPath();
-
-          const steps = Math.max(24, Math.floor(width / 6));
-          for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const x = t * width;
-            const env = Math.sin(t * Math.PI);
-            const offset = prefersReducedMotion
-              ? 0
-              : Math.sin(t * 14 - phase) * 3.2 * env * env;
-            const y = midY + offset;
-            if (i === 0) {
-              ctx.moveTo(x, y);
-            } else {
-              ctx.lineTo(x, y);
-            }
-          }
+          ctx.moveTo(0, midY);
+          ctx.lineTo(width, midY);
           ctx.stroke();
         }
 
         ctx.restore();
       }
 
-      if (!prefersReducedMotion) {
+      if (!prefersReducedMotion && (voice.isRecording || vcSpeaking)) {
         rafId = window.requestAnimationFrame(drawFrame);
       }
     };
@@ -687,18 +594,28 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [voice.isRecording, voice.analyserNode, vcSpeaking, personaCfg.accent]);
+  }, [voice.isRecording, voice.analyserNode, vcSpeaking]);
 
   const handleStartSpeak = useCallback(async () => {
     if (isSpectator || isWaitingForGrading || submitting) return;
     clearEchoGuard();
+    clearNoAudioFallback();
     setSubmitError(null);
     cancelAllVcAudio();
     voice.clearAutoMicBlocked();
-    setTurnPhase("open");
-    playMicOn(muted);
-    await voice.start({ fromAutoMic: false, inputBlankMs: 120 });
-  }, [cancelAllVcAudio, clearEchoGuard, isSpectator, isWaitingForGrading, muted, submitting, voice]);
+    const ok = await voice.start({ fromAutoMic: false, inputBlankMs: 350 });
+    if (ok && mountedRef.current) {
+      playMicOn(mutedRef.current);
+    }
+  }, [
+    cancelAllVcAudio,
+    clearEchoGuard,
+    clearNoAudioFallback,
+    isSpectator,
+    isWaitingForGrading,
+    submitting,
+    voice,
+  ]);
 
   const handleStopAndSubmit = useCallback(
     async (showEmptyError = false) => {
@@ -757,10 +674,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     await submitTranscriptText(draftTranscript, "text", activeRound.roundNumber);
   };
 
-  // Stable refs for Spacebar toggle & blur/visibilitychange cleanup
   const toggleSpeakRef = useRef(handleToggleSpeak);
   const stopQuietlyRef = useRef(handleStopQuietly);
-  const recordingOnlyRef = useRef(false);
   const recordingStateRef = useRef(false);
   useEffect(() => {
     toggleSpeakRef.current = handleToggleSpeak;
@@ -769,11 +684,9 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     stopQuietlyRef.current = handleStopQuietly;
   }, [handleStopQuietly]);
   useEffect(() => {
-    recordingOnlyRef.current = voice.isRecording;
     recordingStateRef.current = voice.isRecording || voice.isConnecting;
   }, [voice.isRecording, voice.isConnecting]);
 
-  // Tap-to-Speak Spacebar toggle (Founder Voice mode only) + blur/visibility cleanup
   useEffect(() => {
     if (isSpectator || typedMode || status !== "live" || isWaitingForGrading || submitting) {
       return;
@@ -808,6 +721,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
     ? "Connecting"
     : voice.isRecording
     ? "Listening"
+    : echoGuardActive
+    ? "Ready"
     : vcSpeaking
     ? "Speaking"
     : autoplayBlocked
@@ -819,16 +734,17 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
   const activeCaptionText =
     voice.isRecording || voice.isConnecting
       ? voice.liveTranscript ||
-        (voice.isConnecting
-          ? "Opening mic…"
-          : "Speak now — auto-sends on a 2s pause")
+        (voice.isConnecting ? "Opening mic…" : "Listening — pauses auto-send")
       : voice.liveTranscript || draftTranscript;
 
   return (
     <section className="voice-stage">
       <audio
         ref={audioRef}
-        onPlay={() => setVcSpeaking(true)}
+        onPlay={() => {
+          clearNoAudioFallback();
+          setVcSpeaking(true);
+        }}
         onEnded={() => {
           setVcSpeaking(false);
           scheduleAutoMicAfterAiSpeech(activeRoundNumberRef.current);
@@ -840,10 +756,12 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
         }}
         onError={() => {
           setVcSpeaking(false);
-          if (activeRound?.vcAudioUrl) {
-            setAudioError(
-              "Voice clip failed to load — tap Play to hear browser voice instead."
-            );
+          clearNoAudioFallback();
+          const rn = activeRoundNumberRef.current;
+          if (activeRound?.vcAudioUrl && rn !== undefined) {
+            playedRoundsRef.current.add(rn);
+            setAudioError("Voice clip failed to load. Opening microphone.");
+            scheduleAutoMicAfterAiSpeech(rn);
           }
         }}
         style={{ display: "none" }}
@@ -852,59 +770,44 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       {activeRound && (
         <>
           <div className="whisper-line">
-            <PersonaAvatar
-              persona={personaCfg.id}
-              size={30}
-              reaction={vcSpeaking ? "speaking" : "idle"}
-            />
-            <span className="on-air-round-tag" style={{ color: personaCfg.accent }}>
-              {personaCfg.name}
+            <span className="round-whisper">
+              Round {activeRound.roundNumber} of 3
             </span>
-            <span className="whisper-sep" aria-hidden="true">·</span>
-            <span className="on-air-round-tag">
-              ROUND {activeRound.roundNumber}/3
-            </span>
-            {!isSpectator && status === "live" && (
-              <span
-                className={`shot-clock-pill${
-                  shotClock <= 5
-                    ? " urgent"
-                    : shotClock <= 10
-                    ? " warn"
-                    : ""
-                }`}
-                aria-label={`${shotClock} seconds on shot clock`}
-              >
-                {vcSpeaking
-                  ? "HOLD"
-                  : shotClock > 0
-                  ? `${shotClock}s`
-                  : "OT"}
-              </span>
-            )}
-            {activeRound.targetWeakness && (
-              <span className="verdict-topic-tag">
-                {activeRound.targetWeakness}
-              </span>
+          </div>
+
+          <div className="prior-reaction-slot">
+            {previousRound && (
+              <div className="prior-reaction-note" aria-live="polite">
+                <div className="prior-reaction-row">
+                  {typeof previousRound.scoreDelta === "number" && (
+                    <span
+                      className={`prior-delta ${
+                        previousRound.scoreDelta >= 0 ? "pos" : "neg"
+                      }`}
+                    >
+                      {previousRound.scoreDelta >= 0
+                        ? `+${previousRound.scoreDelta}`
+                        : previousRound.scoreDelta}
+                    </span>
+                  )}
+                  {previousRound.judgeNote && (
+                    <span className="prior-note-text">
+                      {previousRound.judgeNote}
+                    </span>
+                  )}
+                </div>
+                {previousRound.contradictionFlag && (
+                  <div className="prior-contradiction">
+                    <AlertTriangle size={12} aria-hidden="true" />
+                    <span>{previousRound.contradictionFlag}</span>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
           <h2 className="vc-hero-question" key={activeRound._id}>
-            <span className="vc-hero-text">
-              {(() => {
-                const words = activeRound.vcQuestion.trim().split(/\s+/);
-                return words.map((word, idx) => (
-                  <span
-                    key={`${activeRound._id}-w-${idx}`}
-                    className="word-reveal"
-                    style={{ animationDelay: `${Math.min(idx * 26, 560)}ms` }}
-                  >
-                    {idx === 0 ? `“${word}` : word}
-                    {idx === words.length - 1 ? "”" : " "}
-                  </span>
-                ));
-              })()}
-            </span>
+            “{activeRound.vcQuestion}”
           </h2>
 
           <div className="voice-strip">
@@ -914,9 +817,9 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
               onClick={toggleVcAudio}
               aria-label={
                 vcSpeaking
-                  ? "Pause VC voice"
+                  ? "Pause interviewer voice"
                   : activeRound.vcAudioUrl
-                  ? "Play VC voice"
+                  ? "Play interviewer voice"
                   : "Speak question"
               }
             >
@@ -938,12 +841,13 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
 
             <button
               type="button"
-              aria-label={muted ? "Unmute VC voice" : "Mute VC voice"}
-              title={muted ? "Unmute VC voice" : "Mute VC voice"}
+              aria-label={muted ? "Unmute voice" : "Mute voice"}
+              title={muted ? "Unmute voice" : "Mute voice"}
               onClick={() => {
                 const next = !muted;
                 if (next) {
                   cancelAllVcAudio();
+                  clearNoAudioFallback();
                 }
                 if (onToggleMute) {
                   onToggleMute();
@@ -951,18 +855,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                   setLocalMuted(next);
                 }
               }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: muted ? "var(--dim)" : "var(--muted)",
-                padding: 4,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "pointer",
-                flexShrink: 0,
-                borderRadius: 999,
-              }}
+              className="voice-mute-btn"
+              style={{ color: muted ? "var(--ink-dim)" : "var(--ink-muted)" }}
             >
               {muted ? (
                 <VolumeX size={15} aria-hidden="true" />
@@ -985,7 +879,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                   <p className="live-caption">{activeRound.founderTranscript}</p>
                 )}
                 <div className="spectator-voice-note">
-                  <span>Audience mode — vote Fund or Pass</span>
+                  <span>Watching live</span>
                   {onPitchYourself && (
                     <button
                       type="button"
@@ -1007,12 +901,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     </p>
                   )}
                   <button type="button" className="speak-btn" disabled>
-                    <Loader2
-                      size={18}
-                      style={{ animation: "spin 1s linear infinite" }}
-                      aria-hidden="true"
-                    />
-                    {TENSION_LINES[tensionIdx]}
+                    <Loader2 size={16} className="spin" aria-hidden="true" />
+                    Evaluating response…
                   </button>
                 </>
               ) : !typedMode ? (
@@ -1031,26 +921,20 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     >
                       {voice.isConnecting ? (
                         <>
-                          <Loader2
-                            size={18}
-                            style={{ animation: "spin 1s linear infinite" }}
-                            aria-hidden="true"
-                          />
+                          <Loader2 size={16} className="spin" aria-hidden="true" />
                           Connecting…
                         </>
                       ) : voice.isRecording ? (
                         <>
-                          <Mic size={18} aria-hidden="true" />
-                          {voice.hasSpeechActivity && voice.silenceSecondsLeft <= 2
-                            ? `Sending in ${voice.silenceSecondsLeft}s…`
-                            : "Listening…"}
+                          <Mic size={16} aria-hidden="true" />
+                          Listening…
                         </>
                       ) : (
                         <>
-                          <Mic size={18} aria-hidden="true" />
+                          <Mic size={16} aria-hidden="true" />
                           {voice.autoMicBlocked
-                            ? "Tap once to arm hands-free mic"
-                            : "Take the Mic"}
+                            ? "Tap once to enable mic"
+                            : "Speak"}
                         </>
                       )}
                     </button>
@@ -1062,7 +946,12 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                             style={{
                               width: `${Math.max(
                                 0,
-                                Math.min(100, (voice.silenceSecondsLeft / 2) * 100)
+                                Math.min(
+                                  100,
+                                  (voice.silenceSecondsLeft /
+                                    AUTO_SUBMIT_PAUSE_SECONDS) *
+                                    100
+                                )
                               )}%`,
                             }}
                           />
@@ -1077,8 +966,8 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                     ) : !voice.isRecording && !voice.isConnecting ? (
                       <span className="ptt-hint">
                         {voice.autoMicBlocked
-                          ? "After 1 tap, Rounds 2 & 3 open automatically"
-                          : "Tap or press Space · auto-sends after 2s pause"}
+                          ? "Unlocks hands-free replies for Rounds 2 and 3"
+                          : "Space to toggle · pauses auto-send after 2.6s"}
                       </span>
                     ) : null}
                   </div>
@@ -1104,7 +993,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                         onClick={() => void handleStopAndSubmit(true)}
                       >
                         <Send size={12} aria-hidden="true" />
-                        Send now
+                        Send
                       </button>
                     )}
 
@@ -1134,7 +1023,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                       aria-pressed={autoMic}
                       onClick={() => setAutoMic((v) => !v)}
                     >
-                      Auto-Mic: {autoMic ? "ON" : "OFF"}
+                      Auto-mic {autoMic ? "on" : "off"}
                     </button>
 
                     <button
@@ -1151,16 +1040,14 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                   {voice.error && (
                     <div role="alert" className="voice-error">
                       <MicOff size={14} aria-hidden="true" />
-                      <span>
-                        {voice.error} — type your pitch below to continue.
-                      </span>
+                      <span>{voice.error} — type below to continue.</span>
                     </div>
                   )}
 
                   <form className="type-composer" onSubmit={handleTypedSubmit}>
                     <textarea
                       name="defenseTranscript"
-                      aria-label="Your pitch"
+                      aria-label="Your response"
                       className="type-textarea"
                       value={draftTranscript}
                       onChange={(e) => setDraftTranscript(e.target.value)}
@@ -1178,7 +1065,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                           );
                         }
                       }}
-                      placeholder="Type your answer (why customers pay, what makes you different)…"
+                      placeholder="Write your response…"
                       autoFocus
                     />
                     <button
@@ -1186,7 +1073,7 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
                       className="type-send-btn"
                       disabled={!draftTranscript.trim() || submitting}
                     >
-                      Send →
+                      Send
                     </button>
                   </form>
 
@@ -1219,5 +1106,4 @@ export const VoiceDesk = forwardRef<VoiceDeskHandle, VoiceDeskProps>(
       )}
     </section>
   );
-  }
-);
+}

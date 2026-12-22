@@ -6,7 +6,7 @@ import { getSharedAudioContext } from "../utils/soundFx";
 
 const TARGET_SAMPLE_RATE = 16000;
 const SILENCE_TIMEOUT_MS = 20_000;
-const AUTO_SUBMIT_PAUSE_MS = 2_000;
+const AUTO_SUBMIT_PAUSE_MS = 2_600;
 const MAX_DURATION_MS = 45_000;
 const TOKEN_FRESH_MS = 60_000;
 const SILENCE_RMS_THRESHOLD = 0.018;

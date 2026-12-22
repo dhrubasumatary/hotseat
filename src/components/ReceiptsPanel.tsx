@@ -47,8 +47,8 @@ export function ReceiptsPanel({
   myVote,
   isSpectator,
 }: ReceiptsPanelProps) {
-  const [activeTab, setActiveTab] = useState<"receipts" | "contradictions">(
-    "receipts"
+  const [activeTab, setActiveTab] = useState<"sources" | "contradictions">(
+    "sources"
   );
 
   const marketReceipts = useMemo(
@@ -74,7 +74,7 @@ export function ReceiptsPanel({
       seenDetails.add(key);
       items.push({
         id: `round-${round._id}`,
-        title: `Round ${round.roundNumber} contradiction`,
+        title: `Round ${round.roundNumber}`,
         detail: round.contradictionFlag,
       });
     }
@@ -94,38 +94,29 @@ export function ReceiptsPanel({
     prevContradictionCountRef.current = contradictions.length;
   }, [contradictions.length]);
 
-  const currentTab = activeTab;
-
   const totalVotes = fundVotes + passVotes;
   const fundPct = totalVotes > 0 ? Math.round((fundVotes / totalVotes) * 100) : 0;
   const passPct = totalVotes > 0 ? 100 - fundPct : 0;
 
   return (
     <div className="receipts-panel-root">
-      <section className="rail-section receipts-section-flex" aria-label="Ammo and receipts">
-        <div className="rail-heading-wrap">
-          <h3 className="rail-heading">Ammo &amp; Receipts</h3>
-          <p className="rail-subhead">
-            Public dirt &amp; facts used to roast the pitch
-          </p>
-        </div>
-
+      <section className="rail-section receipts-section-flex" aria-label="Sources and contradictions">
         <div className="evidence-tabs" role="tablist" aria-label="Evidence views">
           <button
             type="button"
             role="tab"
-            aria-selected={currentTab === "receipts"}
-            className={`evidence-tab ${currentTab === "receipts" ? "active" : ""}`}
-            onClick={() => setActiveTab("receipts")}
+            aria-selected={activeTab === "sources"}
+            className={`evidence-tab ${activeTab === "sources" ? "active" : ""}`}
+            onClick={() => setActiveTab("sources")}
           >
-            Facts{marketReceipts.length > 0 ? ` (${marketReceipts.length})` : ""}
+            Sources{marketReceipts.length > 0 ? ` (${marketReceipts.length})` : ""}
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={currentTab === "contradictions"}
+            aria-selected={activeTab === "contradictions"}
             className={`evidence-tab ${
-              currentTab === "contradictions" ? "active" : ""
+              activeTab === "contradictions" ? "active" : ""
             }`}
             onClick={() => setActiveTab("contradictions")}
           >
@@ -134,7 +125,7 @@ export function ReceiptsPanel({
         </div>
 
         <div className="receipts-scroll-body">
-          {currentTab === "receipts" ? (
+          {activeTab === "sources" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {marketReceipts.map((r) => {
                 const domain = getSourceDomain(r.sourceUrl);
@@ -179,8 +170,8 @@ export function ReceiptsPanel({
                 <div className="evidence-row">
                   <p className="evidence-quote" style={{ color: "var(--muted)" }}>
                     {status === "scouting"
-                      ? "Searching Reddit & competitor reviews…"
-                      : "No public reviews surfaced for this domain yet."}
+                      ? "Checking public sources…"
+                      : "No public sources returned for this domain."}
                   </p>
                 </div>
               )}
@@ -207,7 +198,7 @@ export function ReceiptsPanel({
               {contradictions.length === 0 && (
                 <div className="evidence-row">
                   <p className="evidence-quote" style={{ color: "var(--muted)" }}>
-                    No contradictions caught yet. If the player reverses an earlier claim, it appears here.
+                    No contradictions flagged.
                   </p>
                 </div>
               )}
@@ -218,12 +209,7 @@ export function ReceiptsPanel({
 
       <section className="crowd-bar crowd-bar-pinned" aria-label="Audience vote">
         <div className="crowd-header">
-          <div>
-            <span style={{ color: "var(--ink)", fontWeight: 600 }}>Audience Vote</span>
-            <span style={{ display: "block", fontSize: 11, color: "var(--ink-muted)" }}>
-              Would you invest?
-            </span>
-          </div>
+          <span style={{ color: "var(--ink)", fontWeight: 500 }}>Audience</span>
           <span className="mono tabular">
             {fundVotes} Fund · {passVotes} Pass
           </span>
@@ -238,7 +224,7 @@ export function ReceiptsPanel({
           <div className="crowd-fill-pass" style={{ width: `${passPct}%` }} />
         </div>
 
-        {isSpectator ? (
+        {isSpectator && (
           <div className="crowd-actions">
             <button
               type="button"
@@ -261,17 +247,6 @@ export function ReceiptsPanel({
               <span>Pass ({passVotes})</span>
             </button>
           </div>
-        ) : (
-          <p
-            style={{
-              margin: 0,
-              fontSize: 11,
-              color: "var(--muted)",
-              lineHeight: 1.4,
-            }}
-          >
-            Crowd sentiment — you can&apos;t vote on your own pitch
-          </p>
         )}
       </section>
     </div>

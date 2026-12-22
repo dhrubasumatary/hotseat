@@ -44,13 +44,13 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: "application/json",
-              temperature: 0.88,
-              ...(model === "gemini-2.5-flash"
-                ? { thinkingConfig: { thinkingBudget: 0 } }
-                : {}),
-            },
+              generationConfig: {
+                responseMimeType: "application/json",
+                temperature: 0.72,
+                ...(model === "gemini-2.5-flash"
+                  ? { thinkingConfig: { thinkingBudget: 0 } }
+                  : {}),
+              },
           }),
           signal: AbortSignal.timeout(20000),
         });
@@ -102,26 +102,8 @@ async function callGeminiJson<T>(prompt: string): Promise<T> {
 
 export type InterviewerPersona = "vc" | "hn" | "buyer";
 
-const PERSONA_PROMPTS: Record<InterviewerPersona, { name: string; role: string; focus: string; tic: string }> = {
-  vc: {
-    name: "Marcus Vance",
-    role: "Marcus Vance, General Partner at Razor Capital (ruthless Silicon Valley VC)",
-    focus: "moat, distribution, retention, margins, pricing power, and winner-take-most dynamics",
-    tic: "Clipped board-deck dissection; hates adjectives and buzzwords, demands cold retention math.",
-  },
-  hn: {
-    name: "Skeptical_Dev",
-    role: "Skeptical_Dev, infamous top-commenter on the Orange Site (deadpan senior systems engineer)",
-    focus: "thin wrapper risk, open-source self-hosted alternatives, latency/architecture flaws, vendor lock-in, and hype vs. real engineering depth",
-    tic: "Deadpan technical nitpicks; smells an OpenAI wrapper at 100 paces and always remembers a free OSS clone.",
-  },
-  buyer: {
-    name: "Diane Kowalski",
-    role: "Diane Kowalski, VP of Procurement at a Fortune 500 with a frozen software budget",
-    focus: "procurement friction, SOC2/security compliance, concrete ROI vs. status quo spreadsheets/incumbents, switching costs, and whether this startup will exist in 3 years",
-    tic: "Cold corporate pragmatism; loves reminding founders her Excel sheet is free.",
-  },
-};
+const INTERVIEWER_VOICE =
+  "a singular, calm, deadpan, sharply observant startup interviewer on HOTSEAT. You speak quietly and precisely with zero cartoon energy, zero meme slang, and zero throat-clearing. You care about real retention, distribution, margins, defensibility, switching costs, and honest trade-offs.";
 
 export async function generateOpeningGrill(input: {
   url: string;
@@ -131,7 +113,6 @@ export async function generateOpeningGrill(input: {
   receipts: TregReceiptItem[];
   persona?: InterviewerPersona;
 }): Promise<OpeningGrillResult> {
-  const personaCfg = PERSONA_PROMPTS[input.persona ?? "vc"];
   const receiptContext = input.receipts
     .slice(0, 8)
     .map(
@@ -140,9 +121,7 @@ export async function generateOpeningGrill(input: {
     )
     .join("\n");
 
-  const prompt = `You are ${personaCfg.role} hosting HOTSEAT, a live 3-round pitch interrogation broadcast.
-Your interrogation lens: ${personaCfg.focus}.
-Signature attitude: ${personaCfg.tic}
+  const prompt = `You are ${INTERVIEWER_VOICE}
 
 TARGET STARTUP:
 URL: ${input.url}
@@ -151,16 +130,16 @@ Extracted Headline: ${input.pageHeadline}
 Extracted Site Copy:
 ${input.pageSummary}
 
-LIVE MARKET & COMMUNITY RECEIPTS (from Treg):
-${receiptContext || "No external receipts returned yet — interrogate the landing page's core positioning and moat."}
+PUBLIC SOURCES (from Treg):
+${receiptContext || "No external sources returned yet — question the landing page's core positioning and moat."}
 
 TASK:
-Write Round 1's Opening Grill question.
+Write Round 1's opening question.
 Rules:
-1. Hit a specific landing-page claim, pricing angle, competitor, or Reddit complaint from the data above through your persona lens.
-2. STRICT: 1–2 punchy spoken sentences, MAX 22 words total, ending on a blunt dare or trap. No markdown, bullets, or emojis.
-3. BANNED throat-clearing: never say "Walk me through…", "I'd love to understand…", "That's interesting, however…", or "Help me understand…".
-4. "targetWeakness": a crisp 3–6 word attack vector label.
+1. Ground the question in one specific landing-page claim, pricing detail, competitor, or public thread above.
+2. STRICT: 1–2 calm, direct spoken sentences, MAX 22 words total. No markdown, bullets, or emojis.
+3. No filler openers ("Walk me through…", "I'd love to understand…", "That's interesting, however…", "Help me understand…").
+4. "targetWeakness": a plain 2–5 word topic label.
 
 Return valid JSON only matching:
 {
@@ -172,9 +151,9 @@ Return valid JSON only matching:
   return {
     vcQuestion:
       result.vcQuestion?.trim() ||
-      `Everyone ships a shinier ${input.hostname} clone for free — why haven't your customers bailed yet?`,
+      `Free alternatives already cover most of ${input.hostname}. What keeps a paying customer from leaving next quarter?`,
     targetWeakness:
-      result.targetWeakness?.trim() || "Zero switching cost",
+      result.targetWeakness?.trim() || "Switching costs",
   };
 }
 
@@ -195,13 +174,12 @@ export async function gradeDefenseAndFollowUp(input: {
   persona?: InterviewerPersona;
 }): Promise<DefenseGradeResult> {
   const isFinal = input.roundNumber >= 3;
-  const personaCfg = PERSONA_PROMPTS[input.persona ?? "vc"];
 
   const priorTranscriptText = input.priorRounds
     .filter((r) => r.roundNumber < input.roundNumber && r.founderTranscript)
     .map(
       (r) =>
-        `Round ${r.roundNumber} Attack Vector: ${r.targetWeakness || "unspecified"}\nRound ${r.roundNumber} Q: ${r.vcQuestion}\nRound ${r.roundNumber} Founder Answer: ${r.founderTranscript}`
+        `Round ${r.roundNumber} Topic: ${r.targetWeakness || "unspecified"}\nRound ${r.roundNumber} Q: ${r.vcQuestion}\nRound ${r.roundNumber} Answer: ${r.founderTranscript}`
     )
     .join("\n\n");
 
@@ -222,48 +200,47 @@ export async function gradeDefenseAndFollowUp(input: {
     .map((r) => `- (${r.kind}) ${r.title}: ${r.snippet}`)
     .join("\n");
 
-  const prompt = `You are ${personaCfg.role} grading Round ${input.roundNumber} of 3 on HOTSEAT for ${input.hostname}.
-Stay firmly in character as ${personaCfg.name}. Signature attitude: ${personaCfg.tic}
-Your interrogation lens: ${personaCfg.focus}.
+  const prompt = `You are ${INTERVIEWER_VOICE}
+Evaluate Round ${input.roundNumber} of 3 for ${input.hostname}.
 
 Current Score: ${input.currentScore}/100
 
-ROUND ${input.roundNumber} QUESTION ASKED:
+ROUND ${input.roundNumber} QUESTION:
 ${input.vcQuestion}
 
-FOUNDER'S LIVE DEFENSE:
+PITCHER'S RESPONSE:
 ${input.founderTranscript}
 
-PRIOR ROUNDS TRANSCRIPT:
+PRIOR ROUNDS:
 ${priorTranscriptText || "None (this is Round 1)."}
 
-ALREADY USED ATTACK VECTORS (DO NOT REPEAT):
+ALREADY COVERED TOPICS (DO NOT REPEAT):
 ${usedWeaknesses || "None."}
 
 SUPERMEMORY RECALLED CLAIMS:
 ${memoryText || "No prior memories retrieved yet."}
 
-MARKET RECEIPTS:
+PUBLIC SOURCES:
 ${receiptText || "None."}
 
 TASK:
-1. Score this defense fairly and rigorously: "scoreDelta" is an integer between -20 and +22.
-   Note: Founders respond live in 1-3 concise spoken sentences — reward direct, substantive answers rather than expecting an exhaustive essay.
-   - Strong, direct rebuttal answering the core objection with concrete mechanisms, honest trade-offs, retention/margin numbers, or defensible moat logic: +12 to +22.
+1. Score this response fairly: "scoreDelta" is an integer between -20 and +22.
+   Pitchers answer live in 1–3 concise spoken sentences — reward direct, concrete reasoning over essays.
+   - Strong, direct rebuttal with concrete mechanisms, honest trade-offs, retention/margin math, or defensible moat logic: +12 to +22.
    - Solid answer addressing the main point with minor gaps: +5 to +11.
-   - Vague or partial answer that stays high-level without fully dodging: -4 to +4.
-   - Empty buzzwords, dodge, or weak hand-waving: -6 to -12.
-   - Direct contradiction against an earlier round claim (e.g., changing pricing, free tier vs enterprise-only, open-source vs proprietary, user/revenue figures, or reversing an earlier statement): -15 to -20 AND set "contradictionFlag" to a crisp 1-sentence alert explaining the exact contradiction! Otherwise set "contradictionFlag" to null.
-2. "judgeNote": deliver a savage, funny, 1-sentence broadcast zinger verdict (MAX 18 words) reacting directly to what they just said — zero rubric language, no throat-clearing.
-3. "shortPunchline": 2–4 ALL-CAPS memeable stamp words summarizing the hit (e.g. "PURE COPE", "CAUGHT IN 4K", "SHARK BAIT", "BIG W", "TERM SHEET ENERGY", "NICE DODGE", "OUT OF AMMO").
+   - Vague or partial answer: -4 to +4.
+   - Dodge, hand-waving, or empty buzzwords: -6 to -12.
+   - Direct contradiction against an earlier round claim (pricing, free tier vs enterprise, open-source vs proprietary, metrics, or reversing a prior statement): -15 to -20 AND set "contradictionFlag" to a crisp 1-sentence note explaining the exact contradiction. Otherwise null.
+2. "judgeNote": ONE deadpan, observant spoken sentence reacting directly to what they just said (MAX 12 words). No rubric language, no slang, no exclamation marks. It will be spoken seamlessly right before the next question.
+3. "shortPunchline": plain 2-word status label only ("Strong Defense", "Solid Answer", "Vague", "Dodged", or "Contradiction").
 4. ${
     isFinal
       ? `This is the FINAL round (Round 3). Set "nextVcQuestion" to null, "nextTargetWeakness" to null, and set "verdict" based strictly on projected score (${input.currentScore} + scoreDelta): "funded" (>=70), "on_the_fence" (45..69), or "cooked" (<45).`
-      : `Generate Round ${input.roundNumber + 1}'s cross-examination "nextVcQuestion" (1–2 punchy sentences, MAX 22 words, ending on a blunt dare/trap, no markdown/emojis). BANNED phrases: "Walk me through…", "I'd love to understand…", "That's interesting, however…". STRICTLY DO NOT repeat any attack vector listed above. ${
+      : `Write Round ${input.roundNumber + 1}'s spoken follow-up "nextVcQuestion" (1 direct sentence, MAX 18 words, flows naturally right after "judgeNote", no markdown/emojis). No filler openers. Do not repeat covered topics. ${
           input.roundNumber === 1
-            ? "Round 2 arc: hit unit economics, retention, or expose the weakest link in their Round 1 claim."
-            : "Round 3 arc: force a brutal trade-off, spring a contradiction trap, or dare them to survive an incumbent cloning their wedge."
-        } Set "nextTargetWeakness" (3-6 words, distinct from prior vectors) and "verdict" to null.`
+            ? "Round 2 focus: unit economics, retention, or the weakest assumption in their Round 1 answer."
+            : "Round 3 focus: a concrete trade-off, contradiction check, or incumbent pricing/cloning response."
+        } Set "nextTargetWeakness" (2-5 words, distinct from prior topics) and "verdict" to null.`
   }
 
 Return valid JSON only matching:
@@ -292,39 +269,37 @@ Return valid JSON only matching:
       : "cooked"
     : null;
 
-  const fallbackPunchline =
+  const hasContradiction = Boolean(
     raw.contradictionFlag && raw.contradictionFlag !== "null"
-      ? "CAUGHT IN 4K"
-      : clampedDelta >= 12
-      ? "TERM SHEET ENERGY"
-      : clampedDelta >= 5
-      ? "BIG W"
-      : clampedDelta <= -10
-      ? "PURE COPE"
-      : "NICE TRY";
+  );
+  const statusLabel = hasContradiction
+    ? "Contradiction"
+    : clampedDelta >= 12
+    ? "Strong Defense"
+    : clampedDelta >= 5
+    ? "Solid Answer"
+    : clampedDelta <= -6
+    ? "Dodged"
+    : "Vague";
 
   return {
     scoreDelta: clampedDelta,
     judgeNote:
       raw.judgeNote?.trim() ||
       (clampedDelta >= 5
-        ? "Fine, you actually brought receipts this time."
-        : "That sounded great in a pitch deck and nowhere else."),
-    shortPunchline:
-      raw.shortPunchline && raw.shortPunchline !== "null"
-        ? raw.shortPunchline.trim().toUpperCase().slice(0, 28)
-        : fallbackPunchline,
-    contradictionFlag:
-      raw.contradictionFlag && raw.contradictionFlag !== "null"
-        ? raw.contradictionFlag.trim()
-        : null,
+        ? "That is a concrete answer with a clear mechanism."
+        : "That side-steps the core objection without real numbers."),
+    shortPunchline: statusLabel,
+    contradictionFlag: hasContradiction
+      ? raw.contradictionFlag!.trim()
+      : null,
     nextVcQuestion: isFinal
       ? null
       : raw.nextVcQuestion?.trim() ||
-        "An incumbent cuts your price in half tomorrow — what stops churn by Friday?",
+        "If an incumbent cuts pricing in half next month, what keeps customers from switching?",
     nextTargetWeakness: isFinal
       ? null
-      : raw.nextTargetWeakness?.trim() || "Incumbent kill switch",
+      : raw.nextTargetWeakness?.trim() || "Pricing defense",
     verdict,
   };
 }

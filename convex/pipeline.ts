@@ -469,15 +469,18 @@ export const gradeAndNextRound = internalAction({
         verdict: grade.verdict ?? undefined,
       });
 
-      // 4. Synthesize Round N+1 VC audio asynchronously in the background
+      // 4. Synthesize reaction + next question as one continuous spoken turn
       if (args.roundNumber < 3 && grade.nextVcQuestion) {
+        const spokenTurn = `${grade.judgeNote} ${grade.nextVcQuestion}`
+          .replace(/\s+/g, " ")
+          .trim();
         await ctx.scheduler.runAfter(
           0,
           internal.pipeline.synthesizeAndAttachRoundAudio,
           {
             arenaId: arena._id,
             roundNumber: args.roundNumber + 1,
-            vcQuestion: grade.nextVcQuestion,
+            vcQuestion: spokenTurn,
           }
         );
       }

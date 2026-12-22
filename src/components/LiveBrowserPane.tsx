@@ -86,15 +86,7 @@ export function LiveBrowserPane({
     rawBlurb.trim().toLowerCase() !== hostname.trim().toLowerCase();
 
   return (
-    <section className="rail-section" aria-label="Website being pitched">
-      <div className="rail-heading-wrap">
-        <h3 className="rail-heading">Website Being Pitched</h3>
-        {status === "finished" && (
-          <span className="finished-note">
-            Live browser ended when pitch finished
-          </span>
-        )}
-      </div>
+    <section className="rail-section" aria-label={hostname}>
       <div className="site-card">
         <div className="site-card-thumb-slot">
           {ogImage && !ogBroken && (
@@ -110,7 +102,6 @@ export function LiveBrowserPane({
           {!ogLoaded && (
             <div className="site-card-thumb-fallback" aria-hidden="true">
               <Globe size={18} />
-              <span>{hostname}</span>
             </div>
           )}
         </div>
@@ -146,7 +137,7 @@ export function LiveBrowserPane({
               target="_blank"
               rel="noreferrer"
               className="site-card-title"
-              title={`Open ${url} in a new tab`}
+              title={`Open ${url}`}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -183,26 +174,18 @@ export function LiveBrowserPane({
 
         <p className="site-card-blurb">{showBlurb ? rawBlurb : "\u00A0"}</p>
 
-        <div className="site-card-footer-slot">
-          {hasLiveStream ? (
+        {hasLiveStream && (
+          <div className="site-card-footer-slot">
             <button
               type="button"
               className="site-card-watch"
               onClick={() => setPipOpen(true)}
             >
               <MonitorPlay size={13} aria-hidden="true" />
-              <span>Watch Live Browser</span>
+              <span>Watch live browser</span>
             </button>
-          ) : (
-            <span className="finished-note">
-              {status === "finished"
-                ? "Live browser closed"
-                : status === "scouting"
-                ? "Launching live browser…"
-                : "Site snapshot ready"}
-            </span>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {pipOpen && hasLiveStream && embedLiveViewUrl && (
@@ -227,7 +210,7 @@ export function LiveBrowserPane({
               >
                 <Globe
                   size={14}
-                  style={{ color: "var(--emerald)", flexShrink: 0 }}
+                  style={{ color: "var(--ink-secondary)", flexShrink: 0 }}
                   aria-hidden="true"
                 />
                 <span
@@ -237,7 +220,7 @@ export function LiveBrowserPane({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Live Browser — {hostname}
+                  {hostname}
                 </span>
               </span>
               <div
@@ -271,7 +254,7 @@ export function LiveBrowserPane({
             <div className="pip-frame">
               <iframe
                 src={embedLiveViewUrl}
-                title={`Live Browser — ${hostname}`}
+                title={`Live browser — ${hostname}`}
                 sandbox="allow-same-origin allow-scripts"
                 allow="clipboard-read; clipboard-write"
               />
